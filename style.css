@@ -532,5 +532,54 @@ input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-an
 
 /* ----- Satz mit reduziertem Gewicht (optional, zugeklappt) ----- */
 .set-panel > .btn.quiet { display: block; width: 100%; margin-top: 4px; }
-.drop-box[hidden] { display: none; }
-.drop-box { margin-top: 8px; }
+.drop-list { display: grid; gap: 8px; }
+.drop-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 8px; }
+.drop-row input { height: 52px; font-size: 1.2rem; font-weight: 700; text-align: center; min-width: 0; }
+
+/* ----- Trainingshäufigkeit: Orte zum Antippen ----- */
+.frequency { margin-top: 18px; }
+.place-row { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+
+/* ----- Timer: Stoppuhr, Intervall, Zeitübungen ----- */
+.timer-tabs { margin: 8px 0 14px; }
+.clock-card { padding: 20px 16px; border-radius: var(--radius); background: var(--glass); border: 1px solid var(--glass-line);
+  backdrop-filter: blur(26px) saturate(190%); -webkit-backdrop-filter: blur(26px) saturate(190%); box-shadow: var(--shadow);
+  display: grid; gap: 12px; text-align: center; }
+.clock-big { font-size: 3.6rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.1; }
+.clock-big.small { font-size: 2.4rem; }
+.clock-phase { font-size: 1.1rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.clock-card.work .clock-big, .clock-card.work .clock-phase { color: var(--accent); }
+.clock-card.rest .clock-big, .clock-card.rest .clock-phase { color: #428b65; }
+.clock-card.done .clock-big, .clock-card.done .clock-phase { color: #428b65; }
+.clock-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.center { text-align: center; }
+.laps { text-align: left; }
+.interval { display: grid; gap: 12px; }
+.step-row { gap: 10px; }
+.step-row input { width: 84px; height: 44px; font-size: 1.1rem; font-weight: 700; text-align: center; min-width: 0; }
+.step-row .kind { border: 0; border-radius: 12px; padding: 10px 12px; min-width: 104px; font: inherit; font-weight: 600; cursor: pointer;
+  background: var(--fill); color: var(--accent); }
+.step-row.rest .kind { color: #428b65; }
+.preset { border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; padding: 0; }
+.clock-pill { margin-left: auto; margin-right: 10px; padding: 4px 10px; border-radius: 999px; font-size: .85rem; font-weight: 700;
+  font-variant-numeric: tabular-nums; background: var(--accent); color: #fff; text-decoration: none; }
+.clock-pill[hidden] { display: none; }
+.set-panel > .btn.big { margin-bottom: 10px; }
+
+/* ----- Ziele ----- */
+.goal-form { display: grid; gap: 8px; margin-top: 12px; }
+.goal-form [hidden] { display: none; }
+.goal-check { display: flex; align-items: center; gap: 12px; flex: 1; cursor: pointer; }
+.goal-check input { width: 24px; height: 24px; flex: none; }
+.goal-row.done strong { text-decoration: line-through; color: var(--muted); }
+
+/* ----- Bestleistung, Pausenzeiten, Sicherungs-Hinweis ----- */
+.pr { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 700;
+  background: rgba(184, 122, 42, .18); color: #b87a2a; vertical-align: middle; }
+.rest-stats { margin-top: 18px; display: grid; gap: 8px; }
+.backup-nudge { display: flex; align-items: center; gap: 12px; margin: 10px 0; padding: 10px 14px; border-radius: 16px;
+  background: rgba(184, 122, 42, .14); font-size: .92rem; }
+
+/* ----- Wochenziel ----- */
+.week-goal { display: grid; gap: 8px; margin: 6px 0 12px; }
+.week-foot { display: flex; align-items: center; justify-content: space-between; }

@@ -158,7 +158,7 @@ class Images {
 
 class Database {
   static NAME = "trainingstagebuch";
-  static TABLES = ["workouts", "exercises", "workout_exercises", "sessions", "session_exercises", "set_entries", "body_weights", "custom_muscles"];
+  static TABLES = ["workouts", "exercises", "workout_exercises", "sessions", "session_exercises", "set_entries", "body_weights", "custom_muscles", "places", "timers", "goals"];
 
   constructor() {
     this.tables = Database.emptyTables();
@@ -365,7 +365,7 @@ class ExerciseLibrary {
   }
 
   toExercise(row) {
-    return { id: row.id, name: row.name, muscle: row.muscle || null, image_url: this.db.images[row.id] || null };
+    return { id: row.id, name: row.name, muscle: row.muscle || null, timed: Boolean(row.timed), image_url: this.db.images[row.id] || null };
   }
 
   /** Alle bekannten Übungen, alphabetisch (für die Vorschläge beim Eintippen).
@@ -399,6 +399,7 @@ class ExerciseLibrary {
 
     if (name !== null) row.name = name;
     if ("muscle" in body) row.muscle = body.muscle ?? null;
+    if ("timed" in body) row.timed = body.timed ? 1 : 0;          // Zeitübung: Zeit statt Gewicht und Wiederholungen
     if (image) this.db.setImage(exerciseId, image);
     else if (body.remove_image) this.db.removeImage(exerciseId);
     await this.db.persist();
@@ -413,7 +414,7 @@ class ExerciseLibrary {
     if (!byId && !isPlainText(c.name, 80)) throw invalid("Bitte eine Übung wählen oder einen Namen eingeben.");
     const image = c.image ? Images.check(c.image) : null;
     if (c.muscle != null && !this.muscles.isValid(c.muscle)) throw invalid("Unbekannte Muskelgruppe.");
-    return { exercise_id: byId ? c.exercise_id : null, name: byId ? null : c.name.trim(), image, muscle: c.muscle ?? null };
+    return { exercise_id: byId ? c.exercise_id : null, name: byId ? null : c.name.trim(), image, muscle: c.muscle ?? null, timed: c.timed === true };
   }
 
   /** Id einer vorhandenen Übung (oder null, wenn der Name neu ist). Ändert nichts. */
@@ -438,7 +439,7 @@ class ExerciseLibrary {
       return existing;
     }
     const id = this.db.nextId("exercises");
-    this.db.tables.exercises.push({ id, name: parsed.name, muscle: parsed.muscle });
+    this.db.tables.exercises.push({ id, name: parsed.name, muscle: parsed.muscle, timed: parsed.timed ? 1 : 0 });
     if (parsed.image) this.db.setImage(id, parsed.image);
     return id;
   }
@@ -575,10 +576,283 @@ class WorkoutStore {
 
 
 /** Die Trainings: starten, nachtragen, Sätze eintragen, beenden, Verlauf, Statistik, Export. */
-class SessionStore {
+/** Orte der Trainings: gruppiert Standorte, die nahe beieinander liegen, und verwaltet die Namen dazu.
+ *  Es wird nur der ungefähre Standort (Breite/Länge) gespeichert, nichts wird ins Internet gesendet. */
+class PlaceBook {
+  static RADIUS_M = 150;                 // Standorte innerhalb dieses Abstands gelten als derselbe Ort
+
+  constructor(db) {
+    this.db = db;
+  }
+
+  /** Abstand zweier Punkte in Metern (Haversine-Formel). */
+  static distance(a, b) {
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+    return 2 * 6371000 * Math.asin(Math.sqrt(h));
+  }
+
+  _near(list, point) {
+    return list.find((p) => PlaceBook.distance(p, point) <= PlaceBook.RADIUS_M) ?? null;
+  }
+
+  /** Trainings nach Ort zusammenfassen: [{ lat, lon, name, sessions, last_at }] (meiste zuerst)
+   *  und die Zahl der Trainings ohne gespeicherten Standort. */
+  summarize(sessions) {
+    const named = this.db.tables.places;
+    const groups = [];                                   // Mittelpunkt = erster Standort der Gruppe
+    let without = 0;
+    for (const s of sessions) {
+      if (typeof s.lat !== "number" || typeof s.lon !== "number") { without += 1; continue; }
+      const point = { lat: s.lat, lon: s.lon };
+      let group = this._near(groups, point);
+      if (!group) {
+        const known = this._near(named, point);
+        group = { ...(known ?? point), name: known?.name ?? null, sessions: 0, last_at: s.started_at };
+        groups.push(group);
+      }
+      group.sessions += 1;
+      if (s.started_at > group.last_at) group.last_at = s.started_at;
+    }
+    groups.sort((a, b) => b.sessions - a.sessions);
+    return { places: groups.map(({ lat, lon, name, sessions: count, last_at }) => ({ lat, lon, name, sessions: count, last_at })), without };
+  }
+
+  /** Gibt dem Ort an diesem Punkt einen Namen; ein leerer Name entfernt ihn wieder. */
+  async rename(data) {
+    const name = String(data?.name ?? "").trim();
+    if (typeof data?.lat !== "number" || typeof data?.lon !== "number" || name.length > 40) throw invalid();
+    const rows = this.db.tables.places;
+    const known = this._near(rows, data);
+    if (!name) {
+      if (known) rows.splice(rows.indexOf(known), 1);
+    } else if (known) {
+      known.name = name;
+    } else {
+      rows.push({ id: this.db.nextId("places"), name, lat: data.lat, lon: data.lon });
+    }
+    await this.db.persist();
+    return null;
+  }
+}
+
+/** Gespeicherte Abfolgen des Intervall-Timers: Name, Schritte (Belastung / Pause in Sekunden) und Anzahl der Durchgänge. */
+class TimerStore {
+  constructor(db) {
+    this.db = db;
+  }
+
+  getAll() {
+    return this.db.tables.timers.map((row) => ({ ...row, steps: row.steps.map((x) => ({ ...x })) }));
+  }
+
+  /** Speichert eine Abfolge; gibt es den Namen schon, wird sie überschrieben. */
+  async save(data) {
+    const name = String(data?.name ?? "").trim();
+    const steps = data?.steps, repeats = data?.repeats;
+    if (!name || name.length > 40 || !Array.isArray(steps) || steps.length < 1 || steps.length > 30
+        || !steps.every((x) => x && ["work", "rest"].includes(x.kind) && Number.isInteger(x.seconds) && x.seconds >= 1 && x.seconds <= 3600)
+        || !Number.isInteger(repeats) || repeats < 1 || repeats > 99) throw invalid("Bitte Namen und Schritte prüfen.");
+    const clean = steps.map((x) => ({ kind: x.kind, seconds: x.seconds }));
+    const rows = this.db.tables.timers;
+    const existing = rows.find((r) => normalizeName(r.name) === normalizeName(name));
+    if (existing) Object.assign(existing, { name, steps: clean, repeats });
+    else rows.push({ id: this.db.nextId("timers"), name, steps: clean, repeats });
+    await this.db.persist();
+    return null;
+  }
+
+  async delete(id) {
+    const rows = this.db.tables.timers;
+    const index = rows.findIndex((r) => r.id === Number(id));
+    if (index < 0) throw notFound("Abfolge nicht gefunden.");
+    rows.splice(index, 1);
+    await this.db.persist();
+    return null;
+  }
+}
+
+/** Ziele: Gewicht, Wiederholungen oder Zeit bei einer Übung sowie freie Ziele (nur zum Abhaken).
+ *  Ziele zu Übungen werden automatisch abgehakt, sobald ein neu eingetragener Satz sie erfüllt.
+ *  Jedes Ziel lässt sich außerdem von Hand abhaken oder wieder öffnen. */
+class GoalStore {
+  static KINDS = ["weight", "reps", "seconds", "free"];
+
   constructor(db, library) {
     this.db = db;
     this.library = library;
+  }
+
+  static duration(total) {
+    const m = Math.floor(total / 60), sec = total % 60;
+    return `${m}:${String(sec).padStart(2, "0")}`;
+  }
+
+  _exerciseName(goal) {
+    return this.db.tables.exercises.find((e) => e.id === goal.exercise_id)?.name ?? "";
+  }
+
+  /** Beschreibung des Ziels als Text, z. B. "Bankdrücken: 100 kg (mind. 5 Wdh.)". */
+  label(goal) {
+    if (goal.kind === "free") return goal.text;
+    const name = this._exerciseName(goal);
+    if (goal.kind === "weight") return `${name}: ${goal.target} kg`.replace(".", ",") + (goal.min_reps > 1 ? ` (mind. ${goal.min_reps} Wdh.)` : "");
+    if (goal.kind === "reps") return `${name}: ${goal.target} Wdh.`;
+    return `${name}: ${GoalStore.duration(goal.target)} min`;
+  }
+
+  /** Bester bisheriger Wert zum Ziel (als Text) oder null. */
+  _best(goal) {
+    if (goal.kind === "free") return null;
+    const sets = this.db.tables.set_entries.filter((e) => e.exercise_id === goal.exercise_id);
+    if (goal.kind === "weight") {
+      const best = Math.max(0, ...sets.filter((e) => e.reps >= goal.min_reps).map((e) => e.weight));
+      return best > 0 ? `${best} kg`.replace(".", ",") : null;
+    }
+    if (goal.kind === "reps") return sets.length ? `${Math.max(...sets.map((e) => e.reps))} Wdh.` : null;
+    const best = Math.max(0, ...sets.map((e) => e.seconds || 0));
+    return best > 0 ? `${GoalStore.duration(best)} min` : null;
+  }
+
+  // ----- Wochenziel (z. B. 3 Trainings pro Woche): eine Zeile mit kind "week", nicht in der Zielliste -----
+
+  /** Montag 00:00 (Ortszeit) der Woche, in der das Datum liegt. */
+  static weekStart(date) {
+    const d = new Date(date);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return d.getTime();
+  }
+
+  /** Anzahl Trainings (mit mindestens einem Satz) pro Woche: Map Wochenanfang -> Anzahl. */
+  _weekCounts() {
+    const withSets = new Set(this.db.tables.set_entries.map((e) => e.session_id));
+    const counts = new Map();
+    for (const s of this.db.tables.sessions) {
+      if (!withSets.has(s.id)) continue;
+      const key = GoalStore.weekStart(s.started_at);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  }
+
+  /** Trainings in der laufenden Woche. */
+  weekCount() { return this._weekCounts().get(GoalStore.weekStart(Date.now())) || 0; }
+
+  /** Wochenziel, Trainings diese Woche und Serie (Wochen in Folge mit erreichtem Ziel; die laufende Woche
+   *  zählt dazu, sobald sie erreicht ist, unterbricht die Serie aber nicht, solange sie noch läuft). */
+  week() {
+    const row = this.db.tables.goals.find((g) => g.kind === "week");
+    const counts = this._weekCounts();
+    const now = GoalStore.weekStart(Date.now());
+    const done = counts.get(now) || 0;
+    let streak = 0;
+    if (row) {
+      const cursor = new Date(now);
+      if (done < row.target) cursor.setDate(cursor.getDate() - 7);          // laufende Woche noch offen
+      for (let i = 0; i < 520; i++) {
+        if ((counts.get(GoalStore.weekStart(cursor)) || 0) < row.target) break;
+        streak += 1;
+        cursor.setDate(cursor.getDate() - 7);
+      }
+    }
+    return { goal: row?.target ?? null, done, streak };
+  }
+
+  /** Setzt das Wochenziel (1 bis 14); ohne Wert (oder 0) wird es entfernt. */
+  async setWeek(data) {
+    const target = data?.target ?? null;
+    if (target !== null && (!Number.isInteger(target) || target < 0 || target > 14)) throw invalid("Bitte eine Zahl von 1 bis 14 eingeben.");
+    const rows = this.db.tables.goals;
+    const existing = rows.find((g) => g.kind === "week");
+    if (!target) { if (existing) rows.splice(rows.indexOf(existing), 1); }
+    else if (existing) existing.target = target;
+    else rows.push({ id: this.db.nextId("goals"), kind: "week", exercise_id: null, target, min_reps: 1, text: null, created_at: nowIso(), achieved_at: null, auto: 0 });
+    await this.db.persist();
+    return null;
+  }
+
+  /** Alle Ziele: offene zuerst (neueste oben), dann erreichte (zuletzt erreichte oben). */
+  getAll() {
+    return this.db.tables.goals
+      .filter((g) => g.kind !== "week")
+      .map((g) => ({
+        id: g.id, kind: g.kind, label: this.label(g), best: g.achieved_at ? null : this._best(g),
+        created_at: g.created_at, achieved_at: g.achieved_at ?? null, auto: Boolean(g.auto),
+      }))
+      .sort((a, b) => Number(Boolean(a.achieved_at)) - Number(Boolean(b.achieved_at))
+        || timeOf(b.achieved_at ?? b.created_at) - timeOf(a.achieved_at ?? a.created_at) || b.id - a.id);
+  }
+
+  /** Legt ein Ziel an. Für Übungen: exercise_id oder name (Vorauswahl-Übung, wird dann angelegt). */
+  async create(data) {
+    const d = data || {};
+    if (!GoalStore.KINDS.includes(d.kind)) throw invalid();
+    const goal = { id: 0, kind: d.kind, exercise_id: null, target: 0, min_reps: 1, text: null, created_at: nowIso(), achieved_at: null, auto: 0 };
+    if (d.kind === "free") {
+      if (!isPlainText(d.text, 120)) throw invalid("Bitte das Ziel beschreiben (höchstens 120 Zeichen).");
+      goal.text = d.text.trim();
+    } else {
+      const max = d.kind === "seconds" ? 86400 : d.kind === "reps" ? 1000 : 1000;
+      if (typeof d.target !== "number" || !(d.target > 0 && d.target <= max)) throw invalid("Bitte einen Zielwert eingeben.");
+      if (d.kind !== "weight" && !Number.isInteger(d.target)) throw invalid("Bitte eine ganze Zahl eingeben.");
+      goal.target = d.target;
+      if (d.kind === "weight" && d.min_reps != null) {
+        if (!Number.isInteger(d.min_reps) || d.min_reps < 1 || d.min_reps > 1000) throw invalid();
+        goal.min_reps = d.min_reps;
+      }
+      goal.exercise_id = this.library.resolve(this.library.parse(d.exercise_id != null ? { exercise_id: d.exercise_id } : { name: d.name, muscle: d.muscle }));
+    }
+    goal.id = this.db.nextId("goals");
+    this.db.tables.goals.push(goal);
+    await this.db.persist();
+    return null;
+  }
+
+  /** Von Hand abhaken bzw. wieder öffnen. */
+  async toggle(id) {
+    const goal = this.db.tables.goals.find((g) => g.id === Number(id));
+    if (!goal) throw notFound("Ziel nicht gefunden.");
+    goal.achieved_at = goal.achieved_at ? null : nowIso();
+    goal.auto = 0;
+    await this.db.persist();
+    return null;
+  }
+
+  async delete(id) {
+    const rows = this.db.tables.goals;
+    const index = rows.findIndex((g) => g.id === Number(id));
+    if (index < 0) throw notFound("Ziel nicht gefunden.");
+    rows.splice(index, 1);
+    await this.db.persist();
+    return null;
+  }
+
+  /** Prüft einen neuen Satz gegen die offenen Ziele der Übung, hakt erfüllte ab und gibt deren Texte zurück.
+   *  Gespeichert wird vom Aufrufer. */
+  check(entry) {
+    const reached = [];
+    for (const goal of this.db.tables.goals) {
+      if (goal.achieved_at || goal.exercise_id !== entry.exercise_id) continue;
+      const met = goal.kind === "weight" ? entry.weight >= goal.target && entry.reps >= goal.min_reps
+        : goal.kind === "reps" ? entry.reps >= goal.target
+        : goal.kind === "seconds" ? (entry.seconds || 0) >= goal.target : false;
+      if (!met) continue;
+      goal.achieved_at = nowIso();
+      goal.auto = 1;
+      reached.push(this.label(goal));
+    }
+    return reached;
+  }
+}
+
+class SessionStore {
+  constructor(db, library, places, goals) {
+    this.db = db;
+    this.library = library;
+    this.places = places;
+    this.goals = goals;
   }
 
   // ---------- Hilfen zum Zusammenbauen der Antworten ----------
@@ -611,8 +885,15 @@ class SessionStore {
   /** Bewegtes Gesamtgewicht eines Satzes (Wiederholungen × Gewicht), inklusive des optionalen
    *  Teils mit reduziertem Gewicht ("Dropset"). */
   _volume(entry) {
-    const drop = entry.drop_reps ? entry.drop_reps * this._load(entry, entry.drop_weight ?? 0) : 0;
-    return entry.reps * this._load(entry) + drop;
+    const drops = this._drops(entry).reduce((sum, d) => sum + d.reps * this._load(entry, d.weight), 0);
+    return entry.reps * this._load(entry) + drops;
+  }
+
+  /** Die Reduzierungen eines Satzes als Liste [{ reps, weight }], in der Reihenfolge der Eingabe.
+   *  Ältere Daten mit nur einer Reduzierung (drop_reps / drop_weight) werden mit übernommen. */
+  _drops(entry) {
+    if (Array.isArray(entry.drops)) return entry.drops;
+    return entry.drop_reps ? [{ reps: entry.drop_reps, weight: entry.drop_weight ?? 0 }] : [];
   }
 
   /** Trainings mit mindestens einem Satz, passend zum Zeitraum: nur ein Monat ("2026-11"),
@@ -638,13 +919,70 @@ class SessionStore {
     };
   }
 
+  /** Ist dieser Satz eine neue Bestleistung der Übung? Besser als jeder frühere Satz derselben Übung:
+   *  Zeitübung = längere Zeit; sonst höheres Gewicht, bei gleichem Gewicht mehr Wiederholungen.
+   *  Der allererste Satz einer Übung zählt nicht. Wird bei Bedarf berechnet, bleibt also auch nach dem Löschen von Sätzen korrekt. */
+  _isPr(entry) {
+    const when = timeOf(entry.logged_at);
+    const before = this.db.tables.set_entries.filter((x) => x.exercise_id === entry.exercise_id && x.id !== entry.id
+      && (timeOf(x.logged_at) < when || (timeOf(x.logged_at) === when && x.id < entry.id)));
+    if (!before.length) return false;
+    const better = (a, b) => (a.seconds || b.seconds)
+      ? (a.seconds || 0) > (b.seconds || 0)
+      : a.weight > b.weight || (a.weight === b.weight && a.reps > b.reps);
+    return before.every((x) => better(entry, x));
+  }
+
+  /** Zeiten zwischen aufeinanderfolgenden Sätzen in Sekunden. Zu kurze (unter 5 s, meist Eingabefehler) und zu
+   *  lange Abstände (über 15 Minuten: Unterbrechung) zählen nicht. Die Sätze müssen nach Zeit sortiert sein. */
+  static _gaps(sets) {
+    const gaps = [];
+    for (let i = 1; i < sets.length; i++) {
+      const seconds = (timeOf(sets[i].logged_at) - timeOf(sets[i - 1].logged_at)) / 1000;
+      if (seconds >= 5 && seconds <= 15 * 60) gaps.push(seconds);
+    }
+    return gaps;
+  }
+
+  static _mean(list) { return list.length ? Math.round(list.reduce((a, b) => a + b, 0) / list.length) : null; }
+
+  /** Pausenzeiten von Trainings: Durchschnitt über alles, pro Training und pro Übung.
+   *  Nachgetragene Trainings haben keine echten Zeiten und zählen nicht. */
+  _restStats(sessions) {
+    const t = this.db.tables;
+    const all = [], perSession = [], perExercise = new Map();
+    for (const s of sessions) {
+      if (s.backfilled) continue;
+      const sets = t.set_entries.filter((e) => e.session_id === s.id)
+        .sort((a, b) => timeOf(a.logged_at) - timeOf(b.logged_at) || a.id - b.id);
+      const gaps = SessionStore._gaps(sets);
+      if (gaps.length) {
+        all.push(...gaps);
+        perSession.push({ id: s.id, started_at: s.started_at, workout_name: t.workouts.find((w) => w.id === s.workout_id).name, avg: SessionStore._mean(gaps) });
+      }
+      for (const exerciseId of new Set(sets.map((e) => e.exercise_id))) {
+        const own = SessionStore._gaps(sets.filter((e) => e.exercise_id === exerciseId));
+        if (own.length) perExercise.set(exerciseId, [...(perExercise.get(exerciseId) || []), ...own]);
+      }
+    }
+    return {
+      average: SessionStore._mean(all),
+      sessions: perSession.sort((a, b) => b.started_at.localeCompare(a.started_at)),
+      exercises: [...perExercise.entries()].map(([id, gaps]) => ({
+        exercise_id: id, exercise_name: t.exercises.find((e) => e.id === id).name, avg: SessionStore._mean(gaps) }))
+        .sort((a, b) => a.exercise_name.localeCompare(b.exercise_name, "de")),
+    };
+  }
+
   _setView(entry) {
     const exercise = this.db.tables.exercises.find((e) => e.id === entry.exercise_id);
     return {
       id: entry.id, session_id: entry.session_id, exercise_id: entry.exercise_id,
       exercise_name: exercise.name, reps: entry.reps, weight: entry.weight,
       bodyweight: Boolean(entry.bodyweight), note: entry.note ?? null, logged_at: entry.logged_at,
-      drop_reps: entry.drop_reps ?? null, drop_weight: entry.drop_reps ? entry.drop_weight ?? 0 : null,
+      seconds: entry.seconds ?? null,                      // nur bei Zeitübungen
+      pr: this._isPr(entry),                               // neue Bestleistung der Übung
+      drops: this._drops(entry).map((d) => ({ reps: d.reps, weight: d.weight })),
       body_kg: entry.bodyweight ? this._bodyKgOn(entry.logged_at.slice(0, 10)) : null,   // letztes bekanntes Körpergewicht
     };
   }
@@ -658,7 +996,7 @@ class SessionStore {
       .filter((e) => e.session_id === session.id)
       .sort((a, b) => timeOf(a.logged_at) - timeOf(b.logged_at) || a.id - b.id)
       .map((e) => this._setView(e));
-    return { ...this._summary(session), exercises, sets };
+    return { ...this._summary(session), exercises, sets, rest: this._restStats([session]) };
   }
 
   _find(sessionId) {
@@ -732,6 +1070,22 @@ class SessionStore {
     return [...rows.values()].sort((a, b) => b.volume - a.volume);
   }
 
+  /** Trainingshäufigkeit: Anzahl, Durchschnitt pro Woche und Verteilung auf die Orte.
+   *  Mit Monat nur dieser Monat, sonst alle Trainings. */
+  frequency(month) {
+    if (month != null) SessionStore.checkMonth(month);
+    const list = this._scopedSessions(this._setsBySession(), month, false);
+    let from = list.reduce((min, s) => Math.min(min, timeOf(s.started_at)), Date.now());
+    let to = Date.now();
+    if (month != null) {
+      const [year, mon] = month.split("-").map(Number);
+      from = new Date(year, mon - 1, 1).getTime();
+      to = Math.min(to, new Date(year, mon, 1).getTime());
+    }
+    const weeks = Math.max(1, (to - from) / (7 * 24 * 3600 * 1000));    // mindestens eine Woche, sonst wirkt ein Training "zu oft"
+    return { sessions: list.length, per_week: list.length / weeks, ...this.places.summarize(list) };
+  }
+
   /** Ausführliche Auswertung. Mit Monat ('2026-11') nur dieser Monat, mit last nur das letzte Training, sonst alles.
    *  - exercises: pro Übung Sätze, Wiederholungen und bewegtes Gewicht
    *  - timeline:  bewegtes Gewicht und Trainings pro Tag (Monat) bzw. pro Monat (Gesamt); beim letzten Training leer
@@ -749,10 +1103,12 @@ class SessionStore {
       if (!ids.has(e.session_id)) continue;
       const row = perExercise.get(e.exercise_id) || {
         exercise_id: e.exercise_id, exercise_name: t.exercises.find((x) => x.id === e.exercise_id).name,
-        sets: 0, reps: 0, volume: 0,
+        sets: 0, reps: 0, volume: 0, seconds: 0,
+        timed: Boolean(t.exercises.find((x) => x.id === e.exercise_id).timed),
       };
       row.sets += 1;
-      row.reps += e.reps + (e.drop_reps || 0);
+      row.seconds += e.seconds || 0;
+      row.reps += e.reps + this._drops(e).reduce((sum, d) => sum + d.reps, 0);
       row.volume += this._volume(e);
       perExercise.set(e.exercise_id, row);
     }
@@ -797,7 +1153,7 @@ class SessionStore {
     const latest = last && sessions[0]
       ? { workout_name: t.workouts.find((w) => w.id === sessions[0].workout_id).name, started_at: sessions[0].started_at }
       : null;
-    return { exercises, muscles, latest, timeline: month != null ? timeline : timeline.slice(-24) };   // Gesamt: letzte 24 Monate
+    return { exercises, muscles, latest, rest: this._restStats(sessions), timeline: month != null ? timeline : timeline.slice(-24) };   // Gesamt: letzte 24 Monate
   }
 
   /** Entwicklung der verwendeten Gewichte: pro Übung und Trainingstag das höchste Gewicht
@@ -841,9 +1197,9 @@ class SessionStore {
         const [day, clock] = e.logged_at.split("T");
         return [day, clock.slice(0, 5), safe(workout.name), safe(exercise.name), String(e.reps),
           String(e.weight).replace(".", ","), e.bodyweight ? "ja" : "nein", safe(e.note),
-          e.drop_reps ? String(e.drop_reps) : "", e.drop_reps ? String(e.drop_weight ?? 0).replace(".", ",") : ""];
+          this._drops(e).map((d) => `${d.reps} × ${String(d.weight).replace(".", ",")} kg`).join(" | "), e.seconds ? String(e.seconds) : ""];
       });
-    const header = ["Datum", "Uhrzeit", "Workout", "Übung", "Wiederholungen", "Gewicht_kg", "Körpergewicht", "Notiz", "Reduziert_Wdh", "Reduziert_Gewicht_kg"];
+    const header = ["Datum", "Uhrzeit", "Workout", "Übung", "Wiederholungen", "Gewicht_kg", "Körpergewicht", "Notiz", "Reduzierungen", "Dauer_s"];
     return [header, ...rows].map((row) => row.map(cell).join(";")).join("\r\n") + "\r\n";
   }
 
@@ -856,6 +1212,18 @@ class SessionStore {
     const session = this._create(data.workout_id, nowIso(), false);
     await this.db.persist();
     return this._full(session);
+  }
+
+  /** Speichert den ungefähren Standort eines Trainings (wird nach dem Start automatisch gesendet). */
+  async setLocation(id, data) {
+    const session = this.db.tables.sessions.find((s) => s.id === Number(id));
+    if (!session) throw notFound("Training nicht gefunden.");
+    const { lat, lon } = data ?? {};
+    if (typeof lat !== "number" || typeof lon !== "number" || Math.abs(lat) > 90 || Math.abs(lon) > 180) throw invalid();
+    session.lat = Math.round(lat * 1e4) / 1e4;              // ca. 10 m genau reicht
+    session.lon = Math.round(lon * 1e4) / 1e4;
+    await this.db.persist();
+    return null;
   }
 
   /** Legt ein Training in der Vergangenheit an. Es gilt sofort als beendet,
@@ -1016,6 +1384,12 @@ class SessionStore {
    *  die Startzeit des Trainings, sonst die aktuelle Zeit. */
   async addSet(sessionId, data) {
     const d = data || {};
+    // Zeitübungen speichern die geschaffte Zeit (Sekunden); Wiederholungen und Gewicht bleiben bei 1 und 0
+    const timed = Boolean(this.db.tables.exercises.find((x) => x.id === d.exercise_id)?.timed);
+    if (timed) {
+      if (!Number.isInteger(d.seconds) || d.seconds < 1 || d.seconds > 86400) throw invalid("Bitte eine Zeit eingeben.");
+      d.reps = 1; d.weight = 0; d.bodyweight = false; d.drops = [];
+    }
     const weight = d.weight ?? 0;
     const note = typeof d.note === "string" ? d.note.trim() : null;
     if (!Number.isInteger(d.exercise_id) || !Number.isInteger(d.reps) || d.reps < 1 || d.reps > 1000
@@ -1023,10 +1397,10 @@ class SessionStore {
         || (d.bodyweight != null && typeof d.bodyweight !== "boolean")
         || (note != null && note.length > 200)) throw invalid();
     // Optional: weitere Wiederholungen mit reduziertem Gewicht im selben Satz
-    const dropReps = d.drop_reps ?? null;
-    const dropWeight = d.drop_weight ?? 0;
-    if (dropReps != null && (!Number.isInteger(dropReps) || dropReps < 1 || dropReps > 1000
-        || typeof dropWeight !== "number" || !(dropWeight >= 0 && dropWeight <= 1000))) throw invalid();
+    // (mehrere möglich, z. B. für Dropsätze: 6 × 60 kg → 4 × 50 kg → 3 × 40 kg)
+    const drops = d.drops ?? [];
+    if (!Array.isArray(drops) || drops.length > 10 || !drops.every((x) => x && Number.isInteger(x.reps)
+        && x.reps >= 1 && x.reps <= 1000 && typeof x.weight === "number" && x.weight >= 0 && x.weight <= 1000)) throw invalid();
 
     const session = this._editable(sessionId);
     const t = this.db.tables;
@@ -1038,10 +1412,16 @@ class SessionStore {
       reps: d.reps, weight, bodyweight: d.bodyweight ? 1 : 0, note: note || null,
       logged_at: session.backfilled ? session.started_at : nowIso(),
     };
-    if (dropReps != null) { entry.drop_reps = dropReps; entry.drop_weight = dropWeight; }
+    if (timed) entry.seconds = d.seconds;
+    if (drops.length) entry.drops = drops.map((x) => ({ reps: x.reps, weight: x.weight }));
+    const weekBefore = this.goals.weekCount();
     t.set_entries.push(entry);
+    const weekAfter = this.goals.weekCount();
+    const weekGoal = this.goals.week().goal;
+    const weekReached = Boolean(weekGoal) && weekBefore < weekGoal && weekAfter >= weekGoal;   // dieses Training erfüllt das Wochenziel
+    const reached = this.goals.check(entry);                // erfüllte Ziele automatisch abhaken
     await this.db.persist();
-    return this._setView(entry);
+    return { ...this._setView(entry), reached, week_reached: weekReached ? `${weekAfter} von ${weekGoal} Trainings` : null };
   }
 
   /** Löscht einen Satz (auch aus früheren Trainings). */
@@ -1182,22 +1562,31 @@ class Backup {
     const rules = {
       workouts: (r) => isText(r.name, 60) && /^#[0-9a-fA-F]{6}$/.test(r.color) && isText(r.created_at),
       exercises: (r) => isText(r.name, 80),            // die Muskelgruppe wird weiter unten geprüft
+      goals: (r) => ["weight", "reps", "seconds", "free", "week"].includes(r.kind) && (r.exercise_id == null || isInt(r.exercise_id))
+        && typeof r.target === "number" && r.target >= 0 && (r.achieved_at == null || isTime(r.achieved_at))
+        && (r.text == null || isText(r.text, 120)),
+      timers: (r) => isText(r.name, 40) && Array.isArray(r.steps) && r.steps.length >= 1 && r.steps.length <= 30
+        && r.steps.every((x) => x && ["work", "rest"].includes(x.kind) && isInt(x.seconds) && x.seconds >= 1 && x.seconds <= 3600)
+        && isInt(r.repeats) && r.repeats >= 1 && r.repeats <= 99,
+      places: (r) => isText(r.name, 40) && typeof r.lat === "number" && typeof r.lon === "number",
       custom_muscles: (r) => isText(r.name, 30) && r.name.trim().length > 0,
       workout_exercises: (r) => isInt(r.workout_id) && isInt(r.exercise_id) && isInt(r.position),
-      sessions: (r) => isInt(r.workout_id) && isTime(r.started_at) && (r.ended_at == null || isTime(r.ended_at)),
+      sessions: (r) => isInt(r.workout_id) && isTime(r.started_at) && (r.ended_at == null || isTime(r.ended_at))
+        && (r.lat == null || typeof r.lat === "number") && (r.lon == null || typeof r.lon === "number"),
       session_exercises: (r) => isInt(r.session_id) && isInt(r.exercise_id)
         && (r.position == null || isInt(r.position)) && (r.superset == null || isInt(r.superset)),
       body_weights: (r) => typeof r.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.day)
         && typeof r.kg === "number" && r.kg >= 20 && r.kg <= 500,
       set_entries: (r) => isInt(r.session_id) && isInt(r.exercise_id) && isInt(r.reps) && r.reps >= 1 && r.reps <= 1000
         && typeof r.weight === "number" && r.weight >= 0 && r.weight <= 1000
-        && (r.note == null || isText(r.note)) && isTime(r.logged_at),
+        && (r.note == null || isText(r.note)) && isTime(r.logged_at)
+        && (r.seconds == null || (isInt(r.seconds) && r.seconds >= 1 && r.seconds <= 86400)),
     };
 
     const tables = { counters: {} };
     for (const name of Database.TABLES) {
       // Sicherungen aus der Zeit vor dem Körpergewicht haben diese Tabelle noch nicht
-      const rows = data.tables[name] ?? (["body_weights", "custom_muscles"].includes(name) ? [] : undefined);
+      const rows = data.tables[name] ?? (["body_weights", "custom_muscles", "places", "timers", "goals"].includes(name) ? [] : undefined);
       if (!Array.isArray(rows)) fail();
       const ids = new Set();
       tables[name] = rows.map((row) => {
@@ -1252,7 +1641,10 @@ const db = new Database();
 const muscleCatalog = new MuscleCatalog(db);
 const library = new ExerciseLibrary(db, muscleCatalog);
 const workoutStore = new WorkoutStore(db, library);
-const sessionStore = new SessionStore(db, library);
+const placeBook = new PlaceBook(db);
+const timerStore = new TimerStore(db);
+const goalStore = new GoalStore(db, library);
+const sessionStore = new SessionStore(db, library, placeBook, goalStore);
 const bodyWeights = new BodyWeightStore(db);
 const backup = new Backup(db);
 const ready = db.open();            // die Oberfläche wartet darauf, bevor sie Daten abfragt
@@ -1280,12 +1672,24 @@ class LocalServer {
     ["GET",    /^\/api\/sessions\/active$/,                      () => sessionStore.getActive()],
     ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1")],
     ["GET",    /^\/api\/sessions\/weights$/,                    () => sessionStore.weightProgress()],
+    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"))],
+    ["GET",    /^\/api\/goals\/week$/,                           () => goalStore.week()],
+    ["POST",   /^\/api\/goals\/week$/,                           (q, body) => goalStore.setWeek(body)],
+    ["GET",    /^\/api\/goals$/,                                () => goalStore.getAll()],
+    ["POST",   /^\/api\/goals$/,                                (q, body) => goalStore.create(body)],
+    ["POST",   /^\/api\/goals\/(\d+)\/toggle$/,                  (q, body, id) => goalStore.toggle(id)],
+    ["DELETE", /^\/api\/goals\/(\d+)$/,                          (q, body, id) => goalStore.delete(id)],
+    ["GET",    /^\/api\/timers$/,                               () => timerStore.getAll()],
+    ["POST",   /^\/api\/timers$/,                               (q, body) => timerStore.save(body)],
+    ["DELETE", /^\/api\/timers\/(\d+)$/,                        (q, body, id) => timerStore.delete(id)],
+    ["POST",   /^\/api\/places$/,                               (q, body) => placeBook.rename(body)],
     ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1")],
     ["GET",    /^\/api\/sessions$/,                              (q) => sessionStore.getMonth(q.get("month"))],
     ["POST",   /^\/api\/sessions$/,                              (q, body) => sessionStore.start(body)],
     ["POST",   /^\/api\/sessions\/backfill$/,                    (q, body) => sessionStore.backfill(body)],
     ["GET",    /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.get(id)],
     ["DELETE", /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.delete(id)],
+    ["POST",   /^\/api\/sessions\/(\d+)\/location$/,           (q, body, id) => sessionStore.setLocation(id, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/finish$/,               (q, body, id) => sessionStore.finish(id)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/replace$/, (q, body, id, ex) => sessionStore.replaceExercise(id, ex, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/move$/, (q, body, id, ex) => sessionStore.moveExercise(id, ex, body)],

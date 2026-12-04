@@ -84,9 +84,15 @@ function formatLoad(set) {
   return set.weight > 0 ? `${body} + ${numberFormat.format(set.weight)} kg` : body;
 }
 
+/** Sekunden als "0:45" bzw. "1:02:05". */
+const formatDuration = (total) => {
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+};
+
 /** Ein Satz als Text: "10 × 60 kg". Mit reduziertem Gewicht im selben Satz: "6 × 60 kg → 4 × 50 kg". */
-const formatSet = (set) => `${set.reps} × ${formatLoad(set)}`
-  + (set.drop_reps ? ` → ${set.drop_reps} × ${formatLoad({ ...set, weight: set.drop_weight })}` : "");
+const formatSet = (set) => set.seconds ? `${formatDuration(set.seconds)} min` : `${set.reps} × ${formatLoad(set)}`
+  + (set.drops || []).map((d) => ` → ${d.reps} × ${formatLoad({ ...set, weight: d.weight })}`).join("");
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -182,6 +188,8 @@ const state = {
   session: null,                                  // laufendes Training (oder null)
   month: new Date(new Date().getFullYear(), new Date().getMonth(), 1),  // angezeigter Monat
   selectedDay: null,                              // im Kalender angetippter Tag
+  timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
+  timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40 }, { kind: "rest", seconds: 20 }] },   // Entwurf im Editor
   statsScope: "month",                            // Statistik: "last" = letztes Training, "month" = Monat, "all" = alles
 };
 
@@ -239,6 +247,15 @@ async function perform(action) {
     toast(error.message);
   }
 }
+
+/** Meldet Ziele, die durch einen eben gespeicherten Satz automatisch abgehakt wurden. */
+const announceGoals = (set) => {
+  const parts = [];
+  if (set?.pr) parts.push(`Neue Bestleistung: ${formatSet(set)}`);
+  if (set?.reached?.length) parts.push(`Ziel erreicht: ${set.reached.join(", ")}`);
+  if (set?.week_reached) parts.push(`Wochenziel erreicht (${set.week_reached})`);
+  if (parts.length) toast(parts.join(" · "));
+};
 
 /** Hinweis und Knopf, wenn noch kein Workout existiert. */
 const noWorkoutsHint = () => [
@@ -309,12 +326,16 @@ async function renderHome() {
   const month = state.month.getMonth();
   const monthKey = `${year}-${pad(month + 1)}`;
 
-  const [sessions, stats, analysis, bodyWeight, weights] = await Promise.all([
+  const [sessions, stats, analysis, frequency, bodyWeight, weights, goals, exercises, week] = await Promise.all([
     Api.get(`/api/sessions?month=${monthKey}`),
     Api.get(`/api/sessions/stats${scopeQuery(monthKey)}`),
     Api.get(`/api/sessions/analysis${scopeQuery(monthKey)}`),
+    state.statsScope === "last" ? null : Api.get(`/api/sessions/frequency${scopeQuery(monthKey)}`),
     Api.get("/api/bodyweight"),
     Api.get("/api/sessions/weights"),
+    Api.get("/api/goals"),
+    Api.get("/api/exercises"),
+    Api.get("/api/goals/week"),
   ]);
   const byDay = groupBy(sessions, (s) => dayKey(new Date(s.started_at)));   // neueste zuerst
   const selected = state.selectedDay && byDay[state.selectedDay] ? state.selectedDay : null;
@@ -331,14 +352,21 @@ async function renderHome() {
 
   return [
     top,
+    backupDue() ? h("div", { class: "backup-nudge" },
+      h("span", { class: "grow" }, backup.lastBackupAt() ? "Die letzte Sicherung ist schon länger her." : "Noch keine Sicherung vorhanden."),
+      h("button", { type: "button", class: "btn", onclick: () => perform(async () => {
+        await saveFile(`trainingstagebuch-sicherung-${dayKey(new Date())}.json`, await backup.createFile(), "application/json");
+      }) }, "Jetzt sichern")) : null,
     h("div", { class: "home-actions" },
       h("a", { class: "btn quiet", href: "#/backfill" }, "Training nachtragen"),
-      h("a", { class: "btn quiet", href: "#/manage" }, "Workouts verwalten")),
+      h("a", { class: "btn quiet", href: "#/manage" }, "Workouts verwalten"),
+      h("a", { class: "btn quiet", href: "#/timer" }, "Timer")),
     buildCalendar(year, month, byDay),
     buildLegend(sessions),
     selected ? buildDayDetail(selected, details) : null,
     h("div", { class: "folds" },
-      fold("stats", "Statistik & Auswertung", [buildStats(stats), buildAnalysis(analysis)]),
+      fold("stats", "Statistik & Auswertung", [buildStats(stats), buildAnalysis(analysis), buildRest(analysis.rest), buildFrequency(frequency, week)]),
+      fold("goals", "Ziele", buildGoals(goals, exercises), { hint: goals.some((g) => !g.achieved_at) ? `${goals.filter((g) => !g.achieved_at).length} offen` : null }),
       fold("weights", "Gewichtsentwicklung", buildWeightProgress(weights), { hint: "pro Übung" }),
       fold("bodyweight", "Körpergewicht", buildBodyWeight(bodyWeight),
         { hint: bodyWeight.length ? `${numberFormat.format(bodyWeight[0].kg)} kg` : "optional" }),
@@ -656,7 +684,9 @@ function buildAnalysis({ exercises, muscles, timeline }) {   // timeline ist bei
   const sessionsTotal = timeline.reduce((sum, t) => sum + t.sessions, 0);
 
   // Pro Übung: Balken nach Wiederholungen
-  const maxReps = Math.max(...exercises.map((e) => e.reps));
+  const sizeOf = (e) => (e.timed ? e.seconds : e.reps);            // Balkenlänge: Zeit bzw. Wiederholungen
+  const maxReps = Math.max(...exercises.filter((e) => !e.timed).map(sizeOf), 1);
+  const maxSeconds = Math.max(...exercises.filter((e) => e.timed).map(sizeOf), 1);
   return h("section", { class: "analysis", "aria-label": "Auswertung" },
     last ? null : [
       h("h3", {}, perDay ? "Bewegtes Gewicht pro Tag" : "Bewegtes Gewicht pro Monat"),
@@ -675,15 +705,15 @@ function buildAnalysis({ exercises, muscles, timeline }) {   // timeline ist bei
       h("a", { href: "#/muscles" }, "Muskelgruppen der Übungen zuordnen"),
       muscles.some((m) => !m.muscle) ? " – einige Übungen sind noch nicht zugeordnet." : ""),
 
-    h("h3", {}, "Wiederholungen pro Übung"),
+    h("h3", {}, "Pro Übung"),
     h("div", { class: "sheet" }, exercises.map((e) =>
       h("div", { class: "ex-stat" },
         h("div", { class: "ex-stat-head" },
           h("strong", {}, e.exercise_name),
-          h("span", {}, `${volumeFormat.format(e.reps)} Wdh.`)),
-        h("div", { class: "bar-track" }, h("i", { class: "bar-h", style: `width: ${Math.max(2, (e.reps / maxReps) * 100)}%` })),
+          h("span", {}, e.timed ? formatDuration(e.seconds) : `${volumeFormat.format(e.reps)} Wdh.`)),
+        h("div", { class: "bar-track" }, h("i", { class: "bar-h", style: `width: ${Math.max(2, e.timed ? (e.seconds / maxSeconds) * 100 : (e.reps / maxReps) * 100)}%` })),
         h("span", { class: "muted small" },
-          `${plural(e.sets, "Satz", "Sätze")} · ${volumeFormat.format(e.volume)} kg bewegt`)))));
+          e.timed ? plural(e.sets, "Satz", "Sätze") : `${plural(e.sets, "Satz", "Sätze")} · ${volumeFormat.format(e.volume)} kg bewegt`)))));
 }
 
 function buildCalendar(year, month, byDay) {
@@ -820,6 +850,485 @@ function buildStats(rows) {
     statsInfo[1]);
 }
 
+/* ----- Pausenzeiten ----- */
+
+/** Durchschnittliche Zeit zwischen den Sätzen: insgesamt, pro Training und pro Übung.
+ *  rest = { average, sessions: [{ id, started_at, workout_name, avg }], exercises: [{ exercise_id, exercise_name, avg }] } */
+function buildRest(rest, { compact = false } = {}) {
+  if (!rest?.average) return null;
+  const fmt = (seconds) => formatDuration(seconds);
+  return h("section", { class: "rest-stats", "aria-label": "Zeit zwischen den Sätzen" },
+    h("h3", {}, "Zeit zwischen den Sätzen"),
+    h("p", { class: "muted small" }, `Ø ${fmt(rest.average)} min. Abstände über 15 Minuten zählen nicht, nachgetragene Trainings auch nicht.`),
+    !compact && rest.sessions.length > 1 ? h("div", { class: "sheet" },
+      rest.sessions.slice(0, 10).map((s) => h("div", { class: "row" },
+        h("span", { class: "grow" }, `${formatDay(dayKey(new Date(s.started_at)))} · ${s.workout_name}`),
+        h("strong", {}, `Ø ${fmt(s.avg)}`)))) : null,
+    rest.exercises.length ? h("div", { class: "sheet" },
+      rest.exercises.map((e) => h("div", { class: "row" },
+        h("span", { class: "grow" }, e.exercise_name),
+        h("strong", {}, `Ø ${fmt(e.avg)}`)))) : null);
+}
+
+/* ----- Ziele ----- */
+
+/** Ziele zu Übungen (Gewicht, Wiederholungen, Zeit) und freie Ziele. Ziele zu Übungen werden beim Eintragen
+ *  eines passenden Satzes automatisch abgehakt; abhaken von Hand geht bei jedem Ziel. */
+function buildGoals(goals, exercises) {
+  const KINDS = { weight: "Gewicht (kg)", reps: "Wiederholungen", seconds: "Zeit (Sekunden)", free: "Freies Ziel" };
+  const kind = h("select", { "aria-label": "Art des Ziels", onchange: sync },
+    Object.entries(KINDS).map(([value, label]) => h("option", { value }, label)));
+  const exercise = h("select", { "aria-label": "Übung" },
+    exercises.map((ex) => h("option", { value: ex.id != null ? String(ex.id) : `p:${ex.name}` }, ex.name)));
+  const target = h("input", { type: "number", inputmode: "decimal", min: 0, step: "any", placeholder: "Zielwert", "aria-label": "Zielwert" });
+  const minReps = h("input", { type: "number", inputmode: "numeric", min: 1, step: 1, placeholder: "mind. Wdh. (optional)", "aria-label": "Mindestwiederholungen" });
+  const text = h("input", { type: "text", maxlength: 120, placeholder: "z. B. 5 saubere Klimmzüge", "aria-label": "Ziel beschreiben" });
+
+  /** Zeigt nur die Felder, die zur gewählten Art passen. */
+  function sync() {
+    const free = kind.value === "free";
+    exercise.hidden = target.hidden = free;
+    text.hidden = !free;
+    minReps.hidden = kind.value !== "weight";
+    target.placeholder = kind.value === "weight" ? "Zielgewicht in kg" : kind.value === "reps" ? "Wiederholungen" : "Sekunden";
+    target.step = kind.value === "weight" ? "any" : 1;
+    target.inputMode = kind.value === "weight" ? "decimal" : "numeric";
+  }
+
+  const form = h("form", {
+    class: "goal-form",
+    onsubmit: (event) => {
+      event.preventDefault();
+      const body = { kind: kind.value };
+      if (kind.value === "free") body.text = text.value;
+      else {
+        body.target = Number(String(target.value).replace(",", "."));
+        const chosen = exercise.value;
+        if (chosen.startsWith("p:")) { body.name = chosen.slice(2); body.muscle = exercises.find((e) => e.id == null && e.name === body.name)?.muscle ?? null; }
+        else body.exercise_id = Number(chosen);
+        if (kind.value === "weight" && minReps.value) body.min_reps = Number(minReps.value);
+      }
+      perform(() => Api.post("/api/goals", body));
+    },
+  }, kind, exercise, target, minReps, text, h("button", { type: "submit", class: "btn primary" }, "Ziel anlegen"));
+  sync();
+
+  const row = (goal) => h("div", { class: "row goal-row" + (goal.achieved_at ? " done" : "") },
+    h("label", { class: "goal-check" },
+      h("input", { type: "checkbox", checked: Boolean(goal.achieved_at), "aria-label": `${goal.label} abhaken`,
+        onchange: () => perform(() => Api.post(`/api/goals/${goal.id}/toggle`)) }),
+      h("span", { class: "grow" }, h("strong", {}, goal.label),
+        h("span", { class: "muted small block" },
+          goal.achieved_at ? `Erreicht am ${new Date(goal.achieved_at).toLocaleDateString("de-DE")}${goal.auto ? " (automatisch)" : ""}`
+            : goal.best ? `Bisher: ${goal.best}` : "Noch offen"))),
+    h("button", { type: "button", class: "icon-x", "aria-label": `${goal.label} löschen`,
+      onclick: () => confirm(`Ziel „${goal.label}“ löschen?`) && perform(() => Api.delete(`/api/goals/${goal.id}`)) }, "✕"));
+
+  return h("section", { class: "goals", "aria-label": "Ziele" },
+    goals.length ? h("div", { class: "sheet" }, goals.map(row)) : h("p", { class: "empty" }, "Noch keine Ziele."),
+    form);
+}
+
+/* ----- Trainingshäufigkeit und Orte ----- */
+
+/** Wie oft wurde trainiert (gesamt, pro Woche) und wo. Orte lassen sich per Antippen benennen. */
+/** Wochenziel: Fortschritt der laufenden Woche und Serie. Festlegen und Ändern per Antippen. */
+function buildWeekGoal(week) {
+  const edit = () => {
+    const input = prompt("Wie viele Trainings pro Woche? (1 bis 14, leer = Wochenziel entfernen)", week.goal ?? "3");
+    if (input === null) return;
+    perform(() => Api.post("/api/goals/week", { target: input.trim() ? Number(input) : null }));
+  };
+  if (!week.goal) {
+    return h("p", {}, h("button", { type: "button", class: "btn quiet", onclick: edit }, "Wochenziel festlegen"));
+  }
+  const met = week.done >= week.goal;
+  return h("div", { class: "week-goal" },
+    h("div", { class: "ex-stat-head" },
+      h("strong", {}, "Diese Woche"),
+      h("span", {}, `${week.done} von ${week.goal}${met ? " ✓" : ""}`)),
+    h("div", { class: "bar-track" }, h("i", { class: "bar-h", style: `width: ${Math.min(100, Math.max(2, (week.done / week.goal) * 100))}%` })),
+    h("div", { class: "week-foot" },
+      h("span", { class: "muted small" }, week.streak ? `Serie: ${plural(week.streak, "Woche", "Wochen")} in Folge` : "Wochenziel"),
+      h("button", { type: "button", class: "btn quiet", onclick: edit }, "Ändern")));
+}
+
+function buildFrequency(data, week) {
+  const hasData = Boolean(data && data.sessions);          // beim letzten Training gibt es nur das Wochenziel
+  const perWeek = hasData ? numberFormat.format(Math.round(data.per_week * 10) / 10) : "";
+  const info = makeInfo("Der Standort wird beim Start eines Trainings gespeichert, wenn du ihn erlaubst. "
+    + "Er bleibt auf deinem Gerät. Trainings in der Nähe (ca. 150 m) zählen als derselbe Ort. "
+    + "Tippe einen Ort an, um ihm einen Namen zu geben.");
+  const placeRow = (place) => h("button", {
+    type: "button", class: "row place-row",
+    onclick: () => {
+      const name = prompt("Name für diesen Ort (leer = Namen entfernen):", place.name ?? "");
+      if (name !== null) perform(() => Api.post("/api/places", { lat: place.lat, lon: place.lon, name }));
+    },
+  },
+    h("span", { class: "grow" }, place.name ?? "Unbenannter Ort"),
+    h("span", { class: "muted small" }, plural(place.sessions, "Training", "Trainings")));
+
+  return h("section", { class: "frequency", "aria-label": "Trainingshäufigkeit" },
+    h("div", { class: "info-row" }, h("h3", {}, "Trainingshäufigkeit"), info[0]),
+    buildWeekGoal(week),
+    !hasData ? null : h("p", { class: "muted small" }, `${plural(data.sessions, "Training", "Trainings")} · Ø ${perWeek} pro Woche`),
+    !hasData ? null : data.places.length || data.without < data.sessions ? h("div", { class: "sheet" },
+      data.places.map(placeRow),
+      data.without ? h("div", { class: "row" },
+        h("span", { class: "grow muted" }, "Ohne Standort"),
+        h("span", { class: "muted small" }, plural(data.without, "Training", "Trainings"))) : null)
+      : h("p", { class: "muted small" }, "Der Standort wird ab dem nächsten Trainingsstart gespeichert."),
+    info[1]);
+}
+
+/** Fragt den ungefähren Standort ab und speichert ihn beim Training. Läuft im Hintergrund:
+ *  Der Start wird nicht aufgehalten, und ohne Erlaubnis oder Empfang passiert einfach nichts. */
+function saveLocation(sessionId) {
+  if (!("geolocation" in navigator)) return;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => Api.post(`/api/sessions/${sessionId}/location`, { lat: pos.coords.latitude, lon: pos.coords.longitude }).catch(() => {}),
+    () => {},
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 });
+}
+
+
+/* ----- Timer: Stoppuhr und Intervall-Timer ----- */
+
+/** Die Uhr läuft unabhängig von der angezeigten Seite weiter (auch während eines Workouts).
+ *  Alle Zeiten werden aus Zeitstempeln berechnet, nicht aus gezählten Ticks: So bleibt sie genau,
+ *  auch wenn iOS die Seite kurz anhält. */
+class IntervalClock {
+  constructor() {
+    this.watch = { running: false, startedAt: 0, elapsed: 0, laps: [] };   // Stoppuhr (elapsed in ms)
+    this.run = null;          // laufende Abfolge: { phases, index, endAt, paused, remaining, done }
+    this.view = null;         // Funktion der geöffneten Timer-Seite, wird bei jedem Tick aufgerufen
+    this.ticker = null;
+    this.audio = null;
+    this.wakeLock = null;
+    this._lastBeep = null;
+  }
+
+  // ----- Stoppuhr -----
+  watchMs() { return this.watch.elapsed + (this.watch.running ? Date.now() - this.watch.startedAt : 0); }
+
+  toggleWatch() {
+    this.unlockAudio();
+    const w = this.watch;
+    if (w.running) { w.elapsed = this.watchMs(); w.running = false; }
+    else { w.startedAt = Date.now(); w.running = true; }
+    this._sync();
+  }
+
+  lap() {
+    const w = this.watch, total = this.watchMs();
+    if (!w.running) return;
+    w.laps.unshift({ total, split: total - (w.laps[0]?.total ?? 0) });
+  }
+
+  resetWatch() { this.watch = { running: false, startedAt: 0, elapsed: 0, laps: [] }; this._sync(); }
+
+  // ----- Intervall-Abfolge -----
+  /** Startet eine Abfolge: Schritte (Belastung/Pause) werden `repeats`-mal hintereinander gespielt. */
+  start(steps, repeats) {
+    this.unlockAudio();
+    const phases = [];
+    for (let round = 1; round <= repeats; round++) steps.forEach((s) => phases.push({ ...s, round, rounds: repeats }));
+    this.run = { phases, index: 0, endAt: Date.now() + phases[0].seconds * 1000, paused: false, remaining: 0, done: false };
+    this._lastBeep = null;
+    this.beep(880, 350);
+    this._sync();
+  }
+
+  stop() { this.run = null; this._sync(); }
+
+  get phase() { return this.run && !this.run.done ? this.run.phases[this.run.index] : null; }
+
+  remainingMs() {
+    const r = this.run;
+    if (!r || r.done) return 0;
+    return r.paused ? r.remaining : Math.max(0, r.endAt - Date.now());
+  }
+
+  pauseResume() {
+    const r = this.run;
+    if (!r || r.done) return;
+    if (r.paused) { r.endAt = Date.now() + r.remaining; r.paused = false; }
+    else { r.remaining = Math.max(0, r.endAt - Date.now()); r.paused = true; }
+    this._sync();
+  }
+
+  skip() { if (this.run && !this.run.done) { this.run.endAt = Date.now(); this.run.paused = false; this._tick(); } }
+
+  /** Läuft irgendetwas? (dann tickt die Uhr und die Anzeige oben erscheint) */
+  get active() { return this.watch.running || Boolean(this.run && !this.run.done); }
+
+  // ----- Intern -----
+  _sync() {
+    if (this.active && !this.ticker) this.ticker = setInterval(() => this._tick(), 100);
+    if (!this.active && this.ticker) { clearInterval(this.ticker); this.ticker = null; }
+    this._wake(this.active);
+    this._tick();
+  }
+
+  _tick() {
+    const r = this.run;
+    if (r && !r.done && !r.paused) {
+      // Mehrere Schritte nachholen, falls die Seite zwischendurch angehalten war
+      let changed = false;
+      while (!r.done && Date.now() >= r.endAt) {
+        r.index += 1;
+        changed = true;
+        if (r.index >= r.phases.length) { r.done = true; r.index = r.phases.length - 1; }
+        else r.endAt += r.phases[r.index].seconds * 1000;
+      }
+      if (changed) {
+        this._lastBeep = null;
+        if (r.done) {
+          this.beep(660, 250); setTimeout(() => this.beep(660, 250), 350); setTimeout(() => this.beep(990, 600), 700);
+          navigator.vibrate?.([200, 100, 200, 100, 400]);
+          this._sync();                                  // Uhr anhalten, die Anzeige bleibt stehen
+        } else { this.beep(880, 350); navigator.vibrate?.(200); }
+      } else {
+        // Die letzten drei Sekunden eines Schritts: kurzer Piepton pro Sekunde
+        const left = Math.ceil((r.endAt - Date.now()) / 1000);
+        if (left >= 1 && left <= 3 && this._lastBeep !== left) { this._lastBeep = left; this.beep(660, 120); }
+      }
+    }
+    this.view?.();
+    clockPill();
+  }
+
+  /** Audio darf auf iOS erst nach einer Berührung starten: wir legen es beim Start-Tipp an. */
+  unlockAudio() {
+    try {
+      this.audio ??= new (window.AudioContext || window.webkitAudioContext)();
+      this.audio.resume?.();
+    } catch { /* ohne Ton weiterlaufen */ }
+  }
+
+  beep(freq, ms) {
+    if (!this.audio) return;
+    try {
+      const osc = this.audio.createOscillator(), gain = this.audio.createGain();
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.25, this.audio.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, this.audio.currentTime + ms / 1000);
+      osc.connect(gain).connect(this.audio.destination);
+      osc.start();
+      osc.stop(this.audio.currentTime + ms / 1000);
+    } catch { /* ignorieren */ }
+  }
+
+  /** Display wach halten, solange die Uhr läuft (wenn der Browser es unterstützt). */
+  async _wake(on) {
+    try {
+      if (on && !this.wakeLock && navigator.wakeLock) {
+        this.wakeLock = await navigator.wakeLock.request("screen");
+        this.wakeLock.addEventListener("release", () => { this.wakeLock = null; });
+      } else if (!on && this.wakeLock) { await this.wakeLock.release(); this.wakeLock = null; }
+    } catch { /* nicht verfügbar: kein Problem */ }
+  }
+}
+const clock = new IntervalClock();
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && clock.active) clock._wake(true); });
+
+/** Stoppuhr-Format: "01:23.4". */
+const formatWatch = (ms) => {
+  const t = Math.floor(ms / 100), tenths = t % 10, s = Math.floor(t / 10) % 60, m = Math.floor(t / 600);
+  return `${pad(m)}:${pad(s)}.${tenths}`;
+};
+
+/** Kleine Anzeige oben in der Leiste, solange der Timer läuft und man nicht auf der Timer-Seite ist. */
+function clockPill() {
+  const pill = document.getElementById("clock-pill");
+  if (!pill) return;
+  const onPage = (location.hash || "").startsWith("#/timer");
+  pill.hidden = !clock.active || onPage;
+  if (pill.hidden) return;
+  pill.textContent = clock.run && !clock.run.done
+    ? `${clock.phase?.kind === "rest" ? "Pause" : "Los"} ${formatDuration(Math.ceil(clock.remainingMs() / 1000))}`
+    : formatWatch(clock.watchMs()).slice(0, -2);
+}
+
+const KIND_LABEL = { work: "Belastung", rest: "Pause" };
+const stepsTotal = (draft) => draft.steps.reduce((sum, s) => sum + s.seconds, 0) * draft.repeats;
+
+async function renderTimer() {
+  const presets = await Api.get("/api/timers");
+  const tab = (label, value) => h("button", {
+    type: "button", class: "seg" + (state.timerTab === value ? " active" : ""),
+    onclick: () => { state.timerTab = value; route(); },
+  }, label);
+
+  return [
+    backLink(state.session ? "#/session" : "#/", state.session ? "Workout" : "Kalender"),
+    h("h1", {}, "Timer"),
+    h("div", { class: "segmented timer-tabs" }, tab("Stoppuhr", "stopwatch"), tab("Intervall", "interval")),
+    state.timerTab === "stopwatch" ? buildStopwatch() : (clock.run ? buildIntervalRun() : buildIntervalEditor(presets)),
+  ];
+}
+
+/** Stoppuhr mit Rundenzeiten. */
+function buildStopwatch() {
+  const display = h("div", { class: "clock-big" }, formatWatch(clock.watchMs()));
+  const lapList = h("div", { class: "sheet laps" });
+  const startBtn = h("button", { type: "button", class: "btn primary big", onclick: () => { clock.toggleWatch(); draw(); } });
+  const lapBtn = h("button", { type: "button", class: "btn", onclick: () => { clock.lap(); draw(); } }, "Runde");
+  const resetBtn = h("button", { type: "button", class: "btn quiet", onclick: () => { clock.resetWatch(); draw(); } }, "Zurücksetzen");
+
+  function draw() {
+    display.textContent = formatWatch(clock.watchMs());
+    startBtn.textContent = clock.watch.running ? "Stopp" : clock.watch.elapsed ? "Weiter" : "Start";
+    lapBtn.disabled = !clock.watch.running;
+    resetBtn.disabled = clock.watch.running || !clock.watch.elapsed;
+    lapList.hidden = !clock.watch.laps.length;
+    if (lapList.childElementCount !== clock.watch.laps.length) {
+      lapList.replaceChildren(...clock.watch.laps.map((l, i, all) => h("div", { class: "row" },
+        h("span", { class: "grow muted" }, `Runde ${all.length - i}`),
+        h("span", { class: "muted small" }, formatWatch(l.split)),
+        h("strong", {}, formatWatch(l.total)))));
+    }
+  }
+  clock.view = () => { if (display.isConnected) draw(); };
+  draw();
+  return h("section", { class: "clock-card" }, display, h("div", { class: "clock-actions" }, lapBtn, startBtn), resetBtn, lapList);
+}
+
+/** Einstellen einer Abfolge: beliebig viele Belastungs- und Pausenzeiten, Durchgänge, speichern. */
+function buildIntervalEditor(presets) {
+  const draft = state.timerDraft;
+  const total = h("p", { class: "muted small" });
+  const list = h("div", { class: "sheet steps" });
+
+  const updateTotal = () => { total.textContent = `Gesamtdauer: ${formatDuration(stepsTotal(draft))}`; };
+  const drawSteps = () => {
+    list.replaceChildren(...draft.steps.map((step, index) => {
+      const seconds = h("input", {
+        type: "number", inputmode: "numeric", min: 1, max: 3600, step: 1, value: step.seconds,
+        "aria-label": `${KIND_LABEL[step.kind]} in Sekunden`,
+        oninput: () => { step.seconds = Math.max(1, Math.min(3600, Math.floor(Number(seconds.value)) || 1)); updateTotal(); },
+      });
+      return h("div", { class: "row step-row " + step.kind },
+        h("button", { type: "button", class: "kind", onclick: () => { step.kind = step.kind === "work" ? "rest" : "work"; drawSteps(); } },
+          KIND_LABEL[step.kind]),
+        seconds, h("span", { class: "muted small" }, "Sek."),
+        h("button", { type: "button", class: "icon-x", "aria-label": "Schritt entfernen",
+          disabled: draft.steps.length < 2, onclick: () => { draft.steps.splice(index, 1); drawSteps(); } }, "✕"));
+    }));
+    updateTotal();
+  };
+
+  const repeats = h("input", {
+    type: "number", inputmode: "numeric", min: 1, max: 99, step: 1, value: draft.repeats, "aria-label": "Durchgänge",
+    oninput: () => { draft.repeats = Math.max(1, Math.min(99, Math.floor(Number(repeats.value)) || 1)); updateTotal(); },
+  });
+  const nameInput = h("input", {
+    type: "text", maxlength: 40, placeholder: "Name zum Speichern", value: draft.name, "aria-label": "Name der Abfolge",
+    oninput: () => { draft.name = nameInput.value; },
+  });
+
+  drawSteps();
+  return h("section", { class: "interval" },
+    presets.length ? h("div", { class: "sheet presets" }, presets.map((p) =>
+      h("div", { class: "row" },
+        h("button", {
+          type: "button", class: "preset grow",
+          onclick: () => { state.timerDraft = { name: p.name, repeats: p.repeats, steps: p.steps.map((x) => ({ ...x })) }; route(); },
+        }, h("strong", {}, p.name),
+          h("span", { class: "muted small block" }, `${p.repeats} × ${p.steps.map((x) => `${KIND_LABEL[x.kind]} ${formatDuration(x.seconds)}`).join(" · ")}`)),
+        h("button", { type: "button", class: "icon-x", "aria-label": `${p.name} löschen`,
+          onclick: () => confirm(`„${p.name}“ löschen?`) && perform(() => Api.delete(`/api/timers/${p.id}`)) }, "✕")))) : null,
+    list,
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "btn quiet", onclick: () => { draft.steps.push({ kind: "work", seconds: 40 }); drawSteps(); } }, "+ Belastung"),
+      h("button", { type: "button", class: "btn quiet", onclick: () => { draft.steps.push({ kind: "rest", seconds: 20 }); drawSteps(); } }, "+ Pause")),
+    h("div", { class: "field" }, h("label", {}, "Durchgänge (die Abfolge wird so oft gespielt)"), repeats),
+    total,
+    h("button", { type: "button", class: "btn primary big", onclick: () => { clock.start(draft.steps.map((s) => ({ ...s })), draft.repeats); route(); } }, "Start"),
+    h("div", { class: "inline-form" }, nameInput,
+      h("button", { type: "button", class: "btn", onclick: () => {
+        if (!draft.name.trim()) return toast("Bitte einen Namen eingeben.");
+        perform(() => Api.post("/api/timers", { name: draft.name, repeats: draft.repeats, steps: draft.steps }));
+      } }, "Speichern")));
+}
+
+/** Laufende Abfolge: große Restzeit, Schritt und Durchgang, Pause / Überspringen / Beenden. */
+function buildIntervalRun() {
+  const label = h("div", { class: "clock-phase" });
+  const display = h("div", { class: "clock-big" });
+  const info = h("p", { class: "muted small center" });
+  const pauseBtn = h("button", { type: "button", class: "btn", onclick: () => { clock.pauseResume(); draw(); } });
+  const skipBtn = h("button", { type: "button", class: "btn", onclick: () => clock.skip() }, "Überspringen");
+  const card = h("section", { class: "clock-card" }, label, display, info,
+    h("div", { class: "clock-actions" }, pauseBtn, skipBtn),
+    h("button", { type: "button", class: "btn quiet", onclick: () => { clock.stop(); route(); } }, "Beenden"));
+
+  function draw() {
+    const r = clock.run;
+    if (!r) return;
+    const phase = r.phases[r.index];
+    card.className = "clock-card " + (r.done ? "done" : phase.kind);
+    label.textContent = r.done ? "Geschafft!" : KIND_LABEL[phase.kind];
+    display.textContent = r.done ? "0:00" : formatDuration(Math.ceil(clock.remainingMs() / 1000));
+    const next = r.phases[r.index + 1];
+    info.textContent = r.done ? `${phase.rounds} Durchgänge abgeschlossen`
+      : `Durchgang ${phase.round} von ${phase.rounds}` + (next ? ` · danach ${KIND_LABEL[next.kind]} ${formatDuration(next.seconds)}` : " · letzter Schritt");
+    pauseBtn.textContent = r.paused ? "Weiter" : "Pause";
+    pauseBtn.disabled = skipBtn.disabled = r.done;
+  }
+  clock.view = () => { if (display.isConnected) draw(); };
+  draw();
+  return card;
+}
+
+/** Eingabe für Zeitübungen (z. B. Handstand): Stoppuhr starten, die Zeit landet im Feld und lässt sich anpassen. */
+function buildTimedSetPanel(session, exercise, doneHere) {
+  const seconds = h("input", {
+    type: "number", id: "field-seconds", inputmode: "numeric", min: 1, max: 86400, step: 1, required: true,
+    "aria-label": "Zeit in Sekunden",
+  });
+  const display = h("div", { class: "clock-big small" }, "0:00");
+  const note = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Anmerkung (optional)", "aria-label": "Anmerkung zum Satz" });
+  const saveButton = h("button", { type: "submit", class: "btn primary" }, "Satz speichern");
+
+  let startedAt = 0, ticker = null;
+  const stopTimer = () => {
+    clearInterval(ticker); ticker = null;
+    seconds.value = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    display.textContent = formatDuration(Number(seconds.value));
+  };
+  const toggle = h("button", { type: "button", class: "btn primary big", onclick: () => {
+    clock.unlockAudio();
+    if (ticker) { stopTimer(); toggle.textContent = "Start"; clock.beep(880, 200); return; }
+    startedAt = Date.now(); seconds.value = "";
+    ticker = setInterval(() => {
+      if (display.isConnected) display.textContent = formatDuration(Math.floor((Date.now() - startedAt) / 1000));
+      else { clearInterval(ticker); ticker = null; }
+    }, 200);
+    toggle.textContent = "Stopp";
+  } }, "Start");
+  seconds.addEventListener("input", () => { display.textContent = formatDuration(Math.max(0, Math.floor(Number(seconds.value)) || 0)); });
+
+  return h("form", {
+    class: "set-panel",
+    onsubmit: (event) => {
+      event.preventDefault();
+      if (ticker) stopTimer();
+      saveButton.disabled = true;
+      perform(async () => announceGoals(await Api.post(`/api/sessions/${session.id}/sets`, {
+        exercise_id: exercise.id, seconds: Math.floor(Number(seconds.value)), note: note.value.trim() || null,
+      }))).finally(() => { saveButton.disabled = false; });
+    },
+  },
+    h("h2", {}, `Satz ${doneHere + 1}`),
+    display,
+    toggle,
+    numberField(h("label", { for: "field-seconds" }, "Zeit in Sekunden (anpassbar)"), seconds, [1, 5, 10, -1, -5, -10], 0, "Sekunden"),
+    note,
+    saveButton);
+}
+
 /* ----- Workout auswählen (zum Starten und zum Nachtragen) ----- */
 
 /** Liste der Workouts zum Antippen. Vorausgewählt ist das zuletzt verwendete
@@ -869,7 +1378,8 @@ async function renderStart() {
   const startButton = h("button", {
     type: "button", class: "btn primary big",
     onclick: () => perform(async () => {
-      await Api.post("/api/sessions", { workout_id: chooser.selectedId });
+      const session = await Api.post("/api/sessions", { workout_id: chooser.selectedId });
+      saveLocation(session.id);
       location.hash = "#/session";
     }),
   }, "Training starten");
@@ -994,12 +1504,14 @@ function buildSessionPage(session) {
               : null);
         }))
       : h("p", { class: "empty" }, "Dieses Workout hat keine Übungen. Füge unten eine hinzu."),
+    buildRest(session.rest, { compact: true }),
     editable && session.exercises.length > 1
       ? h("p", { class: "add-link" }, h("button", { type: "button", class: "btn quiet",
           onclick: () => { state.editOrder = !state.editOrder; route(); } },
           state.editOrder ? "Fertig mit Sortieren" : "Reihenfolge & Supersätze ändern"))
       : null,
     editable ? h("p", { class: "add-link" }, h("a", { class: "btn quiet", href: `#/add/${session.id}` }, "Übung hinzufügen")) : null,
+    live ? h("p", { class: "add-link" }, h("a", { class: "btn quiet", href: "#/timer" }, "Timer")) : null,
     h("div", { class: "finish" },
       h("button", { type: "button", class: live ? "btn" : "btn primary", onclick: finish },
         live ? "Workout beenden" : "Fertig")),
@@ -1046,36 +1558,49 @@ async function buildExercisePage(session, exerciseId) {
   });
   const saveButton = h("button", { type: "submit", class: "btn primary" }, "Satz speichern");
 
-  // Optional: weitere Wiederholungen mit reduziertem Gewicht im selben Satz (bleibt normalerweise zugeklappt)
-  const dropReps = h("input", {
-    type: "number", id: "field-drop-reps", inputmode: "numeric", min: 1, max: 1000, step: 1,
-    disabled: true, required: true, "aria-label": "Weitere Wiederholungen mit reduziertem Gewicht",
-  });
-  const dropWeight = h("input", {
-    type: "number", id: "field-drop-weight", inputmode: "decimal", min: 0, max: 1000, step: "any",
-    disabled: true, "aria-label": "Reduziertes Gewicht in kg",
-  });
-  const dropBox = h("div", { class: "fields drop-box", hidden: true },
-    h("div", { class: "field" }, h("label", { for: "field-drop-reps" }, "Weitere Wdh."), dropReps),
-    h("div", { class: "field" }, h("label", { for: "field-drop-weight" }, "Reduziert (kg)"), dropWeight));
-  const dropToggle = h("button", { type: "button", class: "btn quiet", onclick: () => setDrop(dropBox.hidden) },
-    "+ Gewicht im Satz reduziert");
+  // Optional: weitere Wiederholungen mit reduziertem Gewicht im selben Satz (auch mehrfach, z. B. Dropsätze).
+  // Ohne Tipp auf den Knopf bleibt alles zugeklappt.
+  const dropRows = [];                                  // je Reduzierung { reps, weight, row }
+  const dropList = h("div", { class: "drop-list" });
+  const dropToggle = h("button", { type: "button", class: "btn quiet", onclick: () => addDrop() },
+    "Gewicht im Satz reduziert");
 
-  /** Klappt die Eingabe für den reduzierten Teil auf oder zu. Zugeklappt wird nichts davon gespeichert. */
-  function setDrop(open) {
-    dropBox.hidden = !open;
-    dropReps.disabled = dropWeight.disabled = !open;
-    dropToggle.textContent = open ? "Reduzierung entfernen" : "+ Gewicht im Satz reduziert";
-    if (open) dropReps.focus();
-    else dropReps.value = dropWeight.value = "";
+  /** Fügt eine Zeile "Weitere Wdh. / Reduziert (kg)" hinzu. */
+  function addDrop() {
+    const reps = h("input", {
+      type: "number", inputmode: "numeric", min: 1, max: 1000, step: 1, required: true,
+      "aria-label": "Weitere Wiederholungen mit reduziertem Gewicht", placeholder: "Wdh.",
+    });
+    const weight = h("input", {
+      type: "number", inputmode: "decimal", min: 0, max: 1000, step: "any",
+      "aria-label": "Reduziertes Gewicht in kg", placeholder: "kg",
+    });
+    const drop = { reps, weight };
+    drop.row = h("div", { class: "drop-row" }, reps, weight,
+      h("button", { type: "button", class: "icon-x", "aria-label": "Reduzierung entfernen", onclick: () => removeDrop(drop) }, "✕"));
+    dropRows.push(drop);
+    dropList.append(drop.row);
     syncWeightField();
+    reps.focus();
+  }
+
+  function removeDrop(drop) {
+    dropRows.splice(dropRows.indexOf(drop), 1);
+    drop.row.remove();
+    updateDropToggle();
+  }
+
+  /** Nach der ersten Reduzierung heißt der Knopf "Weitere Reduzierung". */
+  function updateDropToggle() {
+    dropToggle.textContent = dropRows.length ? "Weitere Reduzierung" : "Gewicht im Satz reduziert";
   }
 
   /** Bei "Körpergewicht" wird aus dem Gewicht ein optionales Zusatzgewicht. */
   function syncWeightField() {
     weightLabel.textContent = bodyweight.checked ? "Zusatzgewicht in kg (optional)" : "Gewicht in kg";
     weight.required = !bodyweight.checked;
-    dropWeight.required = !dropBox.hidden && !bodyweight.checked;
+    for (const drop of dropRows) drop.weight.required = !bodyweight.checked;
+    updateDropToggle();
   }
   syncWeightField();
 
@@ -1097,21 +1622,21 @@ async function buildExercisePage(session, exerciseId) {
     onsubmit: (event) => {
       event.preventDefault();
       saveButton.disabled = true;
-      perform(() => Api.post(`/api/sessions/${session.id}/sets`, {
+      perform(async () => announceGoals(await Api.post(`/api/sessions/${session.id}/sets`, {
         exercise_id: exercise.id,
         reps: Number(reps.value),
         weight: Number(weight.value) || 0,
         bodyweight: bodyweight.checked,
         note: note.value.trim() || null,
-        ...(dropBox.hidden ? {} : { drop_reps: Number(dropReps.value), drop_weight: Number(dropWeight.value) || 0 }),
-      })).finally(() => { saveButton.disabled = false; });
+        drops: dropRows.map((d) => ({ reps: Number(d.reps.value), weight: Number(d.weight.value) || 0 })),
+      }))).finally(() => { saveButton.disabled = false; });
     },
   },
     h("h2", {}, `Satz ${doneHere + 1}`),
     fieldsBox,
     h("label", { class: "check" }, bodyweight, "Körpergewicht (z. B. Klimmzüge)"),
+    dropList,
     dropToggle,
-    dropBox,
     note,
     saveButton);
 
@@ -1122,7 +1647,7 @@ async function buildExercisePage(session, exerciseId) {
       h("a", { class: "btn quiet", href: `#/swap/${session.id}/${exercise.id}` }, "Übung tauschen")),
     exercise.image_url ? h("img", { class: "hero", src: exercise.image_url, alt: exercise.name }) : null,
     buildProgressionHint(history),
-    form,
+    exercise.timed ? buildTimedSetPanel(session, exercise, doneHere) : form,
     buildProgressChart(history),
     buildHistory(history, session),
   ];
@@ -1190,8 +1715,9 @@ function buildProgressChart(history) {
   const days = Object.keys(byDay).sort();                     // älteste zuerst (links)
   if (days.length < 2) return null;
 
+  const timed = history.some((s) => s.seconds);                 // Zeitübung: beste Zeit pro Tag
   const useWeight = history.some((s) => s.weight > 0);
-  const valueOf = (set) => (useWeight ? set.weight : set.reps);
+  const valueOf = (set) => (timed ? set.seconds : useWeight ? set.weight : set.reps);
   const points = days.map((key) => ({ key, value: Math.max(...byDay[key].map(valueOf)) }));
 
   const W = 320, H = 150, left = 40, right = 12, top = 14, bottom = 28;
@@ -1222,6 +1748,19 @@ function buildProgressChart(history) {
 
 /** Alle bisherigen Sätze einer Übung, nach Datum gruppiert. Neuestes Datum und
  *  neuester Satz stehen oben, damit man möglichst wenig scrollen muss. */
+/** Summenzeile unter den Sätzen: Gesamtwiederholungen und Gesamtgewicht (bei Zeitübungen die Gesamtzeit). */
+function setTotals(sets) {
+  const loadOf = (set, weight = set.weight) => weight + (set.bodyweight ? set.body_kg ?? 0 : 0);
+  const reps = sets.reduce((sum, s) => sum + s.reps + (s.drops || []).reduce((n, d) => n + d.reps, 0), 0);
+  const volume = sets.reduce((sum, s) => sum + s.reps * loadOf(s) + (s.drops || []).reduce((n, d) => n + d.reps * loadOf(s, d.weight), 0), 0);
+  const seconds = sets.reduce((sum, s) => sum + (s.seconds || 0), 0);
+  return h("div", { class: "row total" },
+    h("span", { class: "grow" }, h("strong", {}, "Gesamt")),
+    h("span", { class: "result" }, seconds
+      ? formatDuration(seconds) + " min"
+      : `${volumeFormat.format(reps)} Wdh.` + (volume > 0 ? ` · ${volumeFormat.format(volume)} kg` : "")));
+}
+
 function buildHistory(history, session) {
   if (!history.length) return null;
 
@@ -1246,10 +1785,12 @@ function buildHistory(history, session) {
           h("div", { class: "row set-row" },
             h("span", { class: "no" }, `Satz ${sets.length - index}`),
             h("span", { class: "result-block" },
-              h("span", { class: "result" }, formatSet(set)),
+              h("span", { class: "result" }, formatSet(set),
+                set.pr ? h("span", { class: "pr", title: "Neue Bestleistung" }, "★ Bestleistung") : null),
               set.note ? h("span", { class: "note" }, set.note) : null),
             h("span", { class: "time" }, formatTime(set.logged_at)),
-            h("button", { type: "button", class: "icon-x", "aria-label": "Satz löschen", onclick: () => removeSet(set) }, "✕")))));
+            h("button", { type: "button", class: "icon-x", "aria-label": "Satz löschen", onclick: () => removeSet(set) }, "✕"))),
+          setTotals(sets)));
     }));
 }
 
@@ -1311,6 +1852,7 @@ async function renderEditExercise(exerciseId) {
   let newImage = null;                 // neu gewähltes Bild (verkleinert)
   let removeImage = false;             // vorhandenes Bild entfernen?
   let muscle = exercise.muscle ?? null;                // gewählte Muskelgruppe
+  const timedBox = h("input", { type: "checkbox", checked: Boolean(exercise.timed) });
 
   const nameInput = h("input", {
     type: "text", maxlength: 80, required: true, autocomplete: "off",
@@ -1350,7 +1892,7 @@ async function renderEditExercise(exerciseId) {
       class: "add-exercise",
       onsubmit: (event) => {
         event.preventDefault();
-        const changes = { name: nameInput.value, muscle };
+        const changes = { name: nameInput.value, muscle, timed: timedBox.checked };
         if (newImage) changes.image = newImage;
         else if (removeImage) changes.remove_image = true;
         perform(async () => {
@@ -1362,6 +1904,7 @@ async function renderEditExercise(exerciseId) {
       h("label", { class: "muscle-field" }, h("span", { class: "muted small" }, "Bezeichnung"), nameInput),
       h("label", { class: "muscle-field" }, h("span", { class: "muted small" }, "Muskelgruppe"),
         muscleSelector(muscle, (value) => { muscle = value; })),
+      h("label", { class: "check" }, timedBox, "Zeitübung (Zeit statt Gewicht und Wiederholungen)"),
       h("div", { class: "actions" }, pickButton, removeButton, preview, fileInput),
       h("button", { type: "submit", class: "btn primary" }, "Speichern")),
   ];
@@ -1543,6 +2086,7 @@ function buildExercisePicker({ library, excludeIds, submitLabel, onSubmit }) {
 
   // Muskelgruppe für neue Übungen. Wird aus dem Namen vorgeschlagen, solange man nicht selbst wählt.
   let muscleTouched = false;
+  const timedBox = h("input", { type: "checkbox" });
   const muscleSelect = muscleSelector(null, () => { muscleTouched = true; });
 
   /** Zeigt zu den eingetippten Buchstaben die passenden bekannten Übungen. */
@@ -1589,11 +2133,12 @@ function buildExercisePicker({ library, excludeIds, submitLabel, onSubmit }) {
     class: "add-exercise",
     onsubmit: (event) => {
       event.preventDefault();
-      onSubmit({ name: nameInput.value, image: imageData, muscle: muscleSelect.value || null });
+      onSubmit({ name: nameInput.value, image: imageData, muscle: muscleSelect.value || null, timed: timedBox.checked });
     },
   },
     nameInput, hint, list,
     h("label", { class: "muscle-field" }, h("span", { class: "muted small" }, "Muskelgruppe (für neue Übungen)"), muscleSelect),
+    h("label", { class: "check" }, timedBox, "Zeitübung (Zeit statt Gewicht und Wiederholungen, z. B. Handstand)"),
     h("div", { class: "actions" },
       pickButton, preview, fileInput,
       h("button", { type: "submit", class: "btn primary" }, submitLabel)));
@@ -1618,6 +2163,7 @@ const routes = [
   [/^#\/log\/(\d+)\/exercise\/(\d+)$/, renderLoggedExercise],
   [/^#\/swap\/(\d+)\/(\d+)$/, renderSwap],
   [/^#\/add\/(\d+)$/, renderAddExercise],
+  [/^#\/timer$/, renderTimer],
   [/^#\/muscles$/, renderMuscles],
   [/^#\/edit\/(\d+)$/, renderEditExercise],
 ];
@@ -1627,9 +2173,11 @@ let renderId = 0;   // verhindert, dass eine langsame alte Ansicht eine neuere �
 async function route() {
   const id = ++renderId;
   try {
+    clock.view = null;                       // die Timer-Seite meldet sich selbst wieder an
     state.session = await Api.get("/api/sessions/active");
     muscleNames = (await Api.get("/api/muscles")).map((m) => m.name);
     Timers.update();
+    clockPill();
 
     const hash = location.hash || "#/";
     for (const [pattern, view] of routes) {
