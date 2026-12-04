@@ -652,9 +652,11 @@ class TimerStore {
     const name = String(data?.name ?? "").trim();
     const steps = data?.steps, repeats = data?.repeats;
     if (!name || name.length > 40 || !Array.isArray(steps) || steps.length < 1 || steps.length > 30
-        || !steps.every((x) => x && ["work", "rest"].includes(x.kind) && Number.isInteger(x.seconds) && x.seconds >= 1 && x.seconds <= 3600)
+        || !steps.every((x) => x && ["work", "rest"].includes(x.kind) && Number.isInteger(x.seconds) && x.seconds >= 1 && x.seconds <= 3600
+          && (x.name == null || (typeof x.name === "string" && x.name.trim().length <= 30)))
         || !Number.isInteger(repeats) || repeats < 1 || repeats > 99) throw invalid("Bitte Namen und Schritte prüfen.");
-    const clean = steps.map((x) => ({ kind: x.kind, seconds: x.seconds }));
+    // Der Name der Phase (z. B. "Liegestütze") ist optional
+    const clean = steps.map((x) => ({ kind: x.kind, seconds: x.seconds, ...(x.name?.trim() ? { name: x.name.trim() } : {}) }));
     const rows = this.db.tables.timers;
     const existing = rows.find((r) => normalizeName(r.name) === normalizeName(name));
     if (existing) Object.assign(existing, { name, steps: clean, repeats });
@@ -1566,7 +1568,8 @@ class Backup {
         && typeof r.target === "number" && r.target >= 0 && (r.achieved_at == null || isTime(r.achieved_at))
         && (r.text == null || isText(r.text, 120)),
       timers: (r) => isText(r.name, 40) && Array.isArray(r.steps) && r.steps.length >= 1 && r.steps.length <= 30
-        && r.steps.every((x) => x && ["work", "rest"].includes(x.kind) && isInt(x.seconds) && x.seconds >= 1 && x.seconds <= 3600)
+        && r.steps.every((x) => x && ["work", "rest"].includes(x.kind) && isInt(x.seconds) && x.seconds >= 1 && x.seconds <= 3600
+          && (x.name == null || (typeof x.name === "string" && x.name.length <= 30)))
         && isInt(r.repeats) && r.repeats >= 1 && r.repeats <= 99,
       places: (r) => isText(r.name, 40) && typeof r.lat === "number" && typeof r.lon === "number",
       custom_muscles: (r) => isText(r.name, 30) && r.name.trim().length > 0,

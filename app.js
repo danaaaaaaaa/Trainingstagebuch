@@ -188,8 +188,9 @@ const state = {
   session: null,                                  // laufendes Training (oder null)
   month: new Date(new Date().getFullYear(), new Date().getMonth(), 1),  // angezeigter Monat
   selectedDay: null,                              // im Kalender angetippter Tag
+  timerReturn: null,                              // Seite, von der der Timer geöffnet wurde
   timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
-  timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40 }, { kind: "rest", seconds: 20 }] },   // Entwurf im Editor
+  timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40, name: "" }, { kind: "rest", seconds: 20, name: "" }] },   // Entwurf im Editor
   statsScope: "month",                            // Statistik: "last" = letztes Training, "month" = Monat, "all" = alles
 };
 
@@ -359,13 +360,12 @@ async function renderHome() {
       }) }, "Jetzt sichern")) : null,
     h("div", { class: "home-actions" },
       h("a", { class: "btn quiet", href: "#/backfill" }, "Training nachtragen"),
-      h("a", { class: "btn quiet", href: "#/manage" }, "Workouts verwalten"),
-      h("a", { class: "btn quiet", href: "#/timer" }, "Timer")),
+      h("a", { class: "btn quiet", href: "#/manage" }, "Workouts verwalten")),
     buildCalendar(year, month, byDay),
     buildLegend(sessions),
     selected ? buildDayDetail(selected, details) : null,
     h("div", { class: "folds" },
-      fold("stats", "Statistik & Auswertung", [buildStats(stats), buildAnalysis(analysis), buildRest(analysis.rest), buildFrequency(frequency, week)]),
+      fold("stats", "Statistik & Auswertung", buildStatsSections(stats, analysis, frequency, week)),
       fold("goals", "Ziele", buildGoals(goals, exercises), { hint: goals.some((g) => !g.achieved_at) ? `${goals.filter((g) => !g.achieved_at).length} offen` : null }),
       fold("weights", "Gewichtsentwicklung", buildWeightProgress(weights), { hint: "pro Übung" }),
       fold("bodyweight", "Körpergewicht", buildBodyWeight(bodyWeight),
@@ -655,7 +655,7 @@ function buildMusclePie(muscles) {
 
 /** Zeigt unter der Statistik (im gleichen Zeitraum): bewegtes Gewicht im Zeitverlauf
  *  als Säulendiagramm und pro Übung Wiederholungen, Sätze und bewegtes Gewicht. */
-function buildAnalysis({ exercises, muscles, timeline }) {   // timeline ist beim letzten Training leer
+function buildAnalysis({ exercises, muscles, timeline }) {   // liefert { chart, muscles, exercises }   // timeline ist beim letzten Training leer
   if (!exercises.length) return null;
   const last = state.statsScope === "last";                       // nur das letzte Training: kein Zeitverlauf
   const perDay = state.statsScope === "month";
@@ -687,25 +687,24 @@ function buildAnalysis({ exercises, muscles, timeline }) {   // timeline ist bei
   const sizeOf = (e) => (e.timed ? e.seconds : e.reps);            // Balkenlänge: Zeit bzw. Wiederholungen
   const maxReps = Math.max(...exercises.filter((e) => !e.timed).map(sizeOf), 1);
   const maxSeconds = Math.max(...exercises.filter((e) => e.timed).map(sizeOf), 1);
-  return h("section", { class: "analysis", "aria-label": "Auswertung" },
-    last ? null : [
+  const chart = last ? null : h("section", { class: "analysis", "aria-label": "Verlauf" },
       h("h3", {}, perDay ? "Bewegtes Gewicht pro Tag" : "Bewegtes Gewicht pro Monat"),
       svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img",
           "aria-label": `Bewegtes Gewicht, höchster Wert ${volumeFormat.format(max)} kg` },
         svg("line", { class: "chart-grid", x1: left, x2: W - right, y1: H - bottom, y2: H - bottom }),
         label(`max. ${volumeFormat.format(max)} kg`, { x: left, y: 12, "text-anchor": "start" }),
         bars),
-      h("p", { class: "muted small" }, `${plural(sessionsTotal, "Training", "Trainings")} in diesem Zeitraum.`),
-    ],
+      h("p", { class: "muted small" }, `${plural(sessionsTotal, "Training", "Trainings")} in diesem Zeitraum.`));
 
-    withInfo(h("h3", {}, "Muskelgruppen (Anteil an den Wiederholungen)"),
+  const muscleView = h("section", { class: "analysis", "aria-label": "Muskelgruppen" },
+    withInfo(h("h3", {}, "Anteil an den Wiederholungen"),
       "Tippe auf ein Stück der Torte oder auf einen Eintrag darunter, um Prozent, Wiederholungen, Sätze und Gesamtgewicht zu sehen."),
     buildMusclePie(muscles),
     h("p", { class: "muted small" },
       h("a", { href: "#/muscles" }, "Muskelgruppen der Übungen zuordnen"),
-      muscles.some((m) => !m.muscle) ? " – einige Übungen sind noch nicht zugeordnet." : ""),
+      muscles.some((m) => !m.muscle) ? " – einige Übungen sind noch nicht zugeordnet." : ""));
 
-    h("h3", {}, "Pro Übung"),
+  const exerciseView = h("section", { class: "analysis", "aria-label": "Übungen" },
     h("div", { class: "sheet" }, exercises.map((e) =>
       h("div", { class: "ex-stat" },
         h("div", { class: "ex-stat-head" },
@@ -714,6 +713,7 @@ function buildAnalysis({ exercises, muscles, timeline }) {   // timeline ist bei
         h("div", { class: "bar-track" }, h("i", { class: "bar-h", style: `width: ${Math.max(2, e.timed ? (e.seconds / maxSeconds) * 100 : (e.reps / maxReps) * 100)}%` })),
         h("span", { class: "muted small" },
           e.timed ? plural(e.sets, "Satz", "Sätze") : `${plural(e.sets, "Satz", "Sätze")} · ${volumeFormat.format(e.volume)} kg bewegt`)))));
+  return { chart, muscles: muscleView, exercises: exerciseView };
 }
 
 function buildCalendar(year, month, byDay) {
@@ -818,20 +818,38 @@ function buildDayDetail(key, sessions) {
 }
 
 /** Statistik ganz unten: bewegtes Gewicht pro Workout (Wiederholungen × Gewicht). */
-function buildStats(rows) {
-  const total = rows.reduce((sum, row) => sum + row.volume, 0);
+/** Inhalt von "Statistik & Auswertung": oben der Zeitraum, darunter Untermenüs für die einzelnen Auswertungen. */
+function buildStatsSections(stats, analysis, frequency, week) {
+  const parts = buildAnalysis(analysis);                               // null, solange es keine Sätze gibt
+  const restView = buildRest(analysis.rest, { heading: false });
+  const weekHint = week.goal ? `${week.done} von ${week.goal}` : null;
+  return [
+    buildStatsTabs(),
+    fold("stats-weight", "Bewegtes Gewicht", [buildStats(stats), parts?.chart]),
+    parts ? fold("stats-muscles", "Muskelgruppen", parts.muscles) : null,
+    parts ? fold("stats-exercises", "Übungen", parts.exercises) : null,
+    restView ? fold("stats-rest", "Pausenzeiten", restView, { hint: `Ø ${formatDuration(analysis.rest.average)}` }) : null,
+    fold("stats-frequency", "Häufigkeit & Orte", buildFrequency(frequency, week), { hint: weekHint }),
+  ];
+}
+
+/** Umschalter für den Zeitraum aller Auswertungen. */
+function buildStatsTabs() {
   const switchButton = (label, scope) => h("button", {
     type: "button", class: "seg" + (state.statsScope === scope ? " active" : ""),
     onclick: () => { state.statsScope = scope; route(); },
   }, label);
+  return h("div", { class: "stats-head" },
+    h("div", { class: "segmented" },
+      switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all")));
+}
 
+function buildStats(rows) {
+  const total = rows.reduce((sum, row) => sum + row.volume, 0);
   const statsInfo = makeInfo("Bewegtes Gewicht = Wiederholungen × Gewicht. Bei Körpergewicht zählt dein zuletzt "
     + "eingetragenes Körpergewicht plus Zusatzgewicht; ohne eingetragenes Körpergewicht nur das Zusatzgewicht.");
   return h("section", { class: "stats", "aria-label": "Statistik" },
-    h("div", { class: "stats-head" },
-      h("div", { class: "info-row" }, h("h3", {}, "Statistik"), statsInfo[0]),
-      h("div", { class: "segmented" },
-        switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all"))),
+    h("div", { class: "info-row" }, h("h3", {}, "Pro Workout"), statsInfo[0]),
     rows.length
       ? h("div", { class: "sheet" },
           rows.map((row) => h("div", { class: "row" },
@@ -854,11 +872,11 @@ function buildStats(rows) {
 
 /** Durchschnittliche Zeit zwischen den Sätzen: insgesamt, pro Training und pro Übung.
  *  rest = { average, sessions: [{ id, started_at, workout_name, avg }], exercises: [{ exercise_id, exercise_name, avg }] } */
-function buildRest(rest, { compact = false } = {}) {
+function buildRest(rest, { compact = false, heading = true } = {}) {
   if (!rest?.average) return null;
   const fmt = (seconds) => formatDuration(seconds);
   return h("section", { class: "rest-stats", "aria-label": "Zeit zwischen den Sätzen" },
-    h("h3", {}, "Zeit zwischen den Sätzen"),
+    heading ? h("h3", {}, "Zeit zwischen den Sätzen") : null,
     h("p", { class: "muted small" }, `Ø ${fmt(rest.average)} min. Abstände über 15 Minuten zählen nicht, nachgetragene Trainings auch nicht.`),
     !compact && rest.sessions.length > 1 ? h("div", { class: "sheet" },
       rest.sessions.slice(0, 10).map((s) => h("div", { class: "row" },
@@ -911,6 +929,11 @@ function buildGoals(goals, exercises) {
       perform(() => Api.post("/api/goals", body));
     },
   }, kind, exercise, target, minReps, text, h("button", { type: "submit", class: "btn primary" }, "Ziel anlegen"));
+  form.hidden = true;                                       // erst nach "Neues Ziel setzen" sichtbar
+  const openButton = h("button", { type: "button", class: "btn quiet", onclick: () => {
+    form.hidden = !form.hidden;
+    openButton.textContent = form.hidden ? "Neues Ziel setzen" : "Abbrechen";
+  } }, "Neues Ziel setzen");
   sync();
 
   const row = (goal) => h("div", { class: "row goal-row" + (goal.achieved_at ? " done" : "") },
@@ -926,6 +949,7 @@ function buildGoals(goals, exercises) {
 
   return h("section", { class: "goals", "aria-label": "Ziele" },
     goals.length ? h("div", { class: "sheet" }, goals.map(row)) : h("p", { class: "empty" }, "Noch keine Ziele."),
+    h("p", {}, openButton),
     form);
 }
 
@@ -970,7 +994,7 @@ function buildFrequency(data, week) {
     h("span", { class: "muted small" }, plural(place.sessions, "Training", "Trainings")));
 
   return h("section", { class: "frequency", "aria-label": "Trainingshäufigkeit" },
-    h("div", { class: "info-row" }, h("h3", {}, "Trainingshäufigkeit"), info[0]),
+    h("div", { class: "info-row" }, h("span", { class: "muted small grow" }, "Wochenziel und Orte"), info[0]),
     buildWeekGoal(week),
     !hasData ? null : h("p", { class: "muted small" }, `${plural(data.sessions, "Training", "Trainings")} · Ø ${perWeek} pro Woche`),
     !hasData ? null : data.places.length || data.without < data.sessions ? h("div", { class: "sheet" },
@@ -995,6 +1019,92 @@ function saveLocation(sessionId) {
 
 /* ----- Timer: Stoppuhr und Intervall-Timer ----- */
 
+/** Töne für den Timer. Die Töne werden als kleine WAV-Dateien erzeugt und über Audio-Elemente abgespielt:
+ *  Auf dem iPhone klingt das zuverlässiger als reines Web-Audio (das der Stumm-Schalter blockiert).
+ *  Die Lautstärke wird direkt in die Töne gerechnet (iOS erlaubt keine Lautstärke am Audio-Element). */
+class Beeper {
+  static KEY = "clockVolume";
+
+  constructor() {
+    this.volume = this._load();         // 0 bis 1
+    this.pool = [];                     // Audio-Elemente, die beim ersten Tipp freigeschaltet werden
+    this.turn = 0;
+    this.cache = new Map();
+    this.context = null;                // Notlösung: Web-Audio, falls Audio-Elemente nicht abspielen
+  }
+
+  _load() {
+    try { const v = Number(localStorage.getItem(Beeper.KEY)); return localStorage.getItem(Beeper.KEY) === null ? 1 : Math.min(1, Math.max(0, v)); }
+    catch { return 1; }
+  }
+
+  setVolume(value) {
+    this.volume = Math.min(1, Math.max(0, value));
+    this.cache.clear();
+    try { localStorage.setItem(Beeper.KEY, String(this.volume)); } catch { /* ohne Speicher weiter */ }
+  }
+
+  /** Muss bei einem Tipp des Nutzers aufgerufen werden (Start, Testton): erst dann erlaubt iOS Ton. */
+  unlock() {
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* nicht unterstützt */ }
+    if (!this.pool.length) for (let i = 0; i < 3; i++) { const el = new Audio(); el.preload = "auto"; this.pool.push(el); }
+    for (const el of this.pool) {
+      el.src = this._wave(440, 30, 0);
+      el.play().then(() => el.pause()).catch(() => {});
+    }
+    try {
+      this.context ??= new (window.AudioContext || window.webkitAudioContext)();
+      this.context.resume?.();
+    } catch { /* ignorieren */ }
+  }
+
+  /** Spielt einen Ton mit der Frequenz freq (Hz) für ms Millisekunden. */
+  play(freq, ms) {
+    if (this.volume <= 0) return;
+    const el = this.pool[this.turn++ % Math.max(1, this.pool.length)];
+    if (!el) { this._webAudio(freq, ms); return; }
+    el.src = this._wave(freq, ms, this.volume);
+    el.currentTime = 0;
+    el.play().catch(() => this._webAudio(freq, ms));
+  }
+
+  _webAudio(freq, ms) {
+    if (!this.context) return;
+    try {
+      const osc = this.context.createOscillator(), gain = this.context.createGain(), now = this.context.currentTime;
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(this.volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + ms / 1000);
+      osc.connect(gain).connect(this.context.destination);
+      osc.start();
+      osc.stop(now + ms / 1000);
+    } catch { /* ignorieren */ }
+  }
+
+  /** Erzeugt einen Sinuston als WAV (16 Bit, mono) und gibt ihn als data-Adresse zurück. */
+  _wave(freq, ms, volume) {
+    const key = `${freq}/${ms}/${volume}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const rate = 22050, count = Math.floor(rate * ms / 1000), fade = Math.min(count / 2, rate * 0.008);
+    const bytes = new Uint8Array(44 + count * 2), view = new DataView(bytes.buffer);
+    const text = (offset, value) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+    text(0, "RIFF"); view.setUint32(4, 36 + count * 2, true); text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, "data"); view.setUint32(40, count * 2, true);
+    for (let i = 0; i < count; i++) {
+      const envelope = Math.min(1, i / fade, (count - i) / fade);               // kurzes Ein-/Ausblenden gegen Knacken
+      view.setInt16(44 + i * 2, Math.sin(2 * Math.PI * freq * i / rate) * envelope * volume * 32000, true);
+    }
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const uri = `data:audio/wav;base64,${btoa(binary)}`;
+    this.cache.set(key, uri);
+    return uri;
+  }
+}
+const beeper = new Beeper();
+
 /** Die Uhr läuft unabhängig von der angezeigten Seite weiter (auch während eines Workouts).
  *  Alle Zeiten werden aus Zeitstempeln berechnet, nicht aus gezählten Ticks: So bleibt sie genau,
  *  auch wenn iOS die Seite kurz anhält. */
@@ -1004,7 +1114,6 @@ class IntervalClock {
     this.run = null;          // laufende Abfolge: { phases, index, endAt, paused, remaining, done }
     this.view = null;         // Funktion der geöffneten Timer-Seite, wird bei jedem Tick aufgerufen
     this.ticker = null;
-    this.audio = null;
     this.wakeLock = null;
     this._lastBeep = null;
   }
@@ -1099,26 +1208,10 @@ class IntervalClock {
     clockPill();
   }
 
-  /** Audio darf auf iOS erst nach einer Berührung starten: wir legen es beim Start-Tipp an. */
-  unlockAudio() {
-    try {
-      this.audio ??= new (window.AudioContext || window.webkitAudioContext)();
-      this.audio.resume?.();
-    } catch { /* ohne Ton weiterlaufen */ }
-  }
+  /** Ton muss auf iOS bei einem Tipp freigeschaltet werden: passiert beim Start. */
+  unlockAudio() { beeper.unlock(); }
 
-  beep(freq, ms) {
-    if (!this.audio) return;
-    try {
-      const osc = this.audio.createOscillator(), gain = this.audio.createGain();
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.25, this.audio.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, this.audio.currentTime + ms / 1000);
-      osc.connect(gain).connect(this.audio.destination);
-      osc.start();
-      osc.stop(this.audio.currentTime + ms / 1000);
-    } catch { /* ignorieren */ }
-  }
+  beep(freq, ms) { beeper.play(freq, ms); }
 
   /** Display wach halten, solange die Uhr läuft (wenn der Browser es unterstützt). */
   async _wake(on) {
@@ -1152,6 +1245,8 @@ function clockPill() {
 }
 
 const KIND_LABEL = { work: "Belastung", rest: "Pause" };
+/** Anzeigename einer Phase: der eigene Name, sonst "Belastung" bzw. "Pause". */
+const phaseName = (step) => step.name?.trim() || KIND_LABEL[step.kind];
 const stepsTotal = (draft) => draft.steps.reduce((sum, s) => sum + s.seconds, 0) * draft.repeats;
 
 async function renderTimer() {
@@ -1162,11 +1257,24 @@ async function renderTimer() {
   }, label);
 
   return [
-    backLink(state.session ? "#/session" : "#/", state.session ? "Workout" : "Kalender"),
+    backLink(state.timerReturn || (state.session ? "#/session" : "#/"), "Zurück"),
     h("h1", {}, "Timer"),
     h("div", { class: "segmented timer-tabs" }, tab("Stoppuhr", "stopwatch"), tab("Intervall", "interval")),
+    buildSoundRow(),
     state.timerTab === "stopwatch" ? buildStopwatch() : (clock.run ? buildIntervalRun() : buildIntervalEditor(presets)),
   ];
+}
+
+/** Lautstärke der Timer-Töne mit Testton. */
+function buildSoundRow() {
+  const percent = h("span", { class: "muted small sound-value" }, `${Math.round(beeper.volume * 100)} %`);
+  const slider = h("input", {
+    type: "range", min: 0, max: 100, step: 5, value: Math.round(beeper.volume * 100), "aria-label": "Lautstärke",
+    oninput: () => { beeper.setVolume(Number(slider.value) / 100); percent.textContent = `${slider.value} %`; },
+  });
+  return h("div", { class: "sound-row" },
+    h("span", { class: "muted small" }, "Lautstärke"), slider, percent,
+    h("button", { type: "button", class: "btn quiet", onclick: () => { beeper.unlock(); setTimeout(() => beeper.play(880, 300), 120); } }, "Testton"));
 }
 
 /** Stoppuhr mit Rundenzeiten. */
@@ -1209,12 +1317,17 @@ function buildIntervalEditor(presets) {
         "aria-label": `${KIND_LABEL[step.kind]} in Sekunden`,
         oninput: () => { step.seconds = Math.max(1, Math.min(3600, Math.floor(Number(seconds.value)) || 1)); updateTotal(); },
       });
+      const name = h("input", {
+        type: "text", maxlength: 30, placeholder: "Name (optional), z. B. Liegestütze", value: step.name ?? "", "aria-label": "Name der Phase",
+        oninput: () => { step.name = name.value; },
+      });
       return h("div", { class: "row step-row " + step.kind },
         h("button", { type: "button", class: "kind", onclick: () => { step.kind = step.kind === "work" ? "rest" : "work"; drawSteps(); } },
           KIND_LABEL[step.kind]),
         seconds, h("span", { class: "muted small" }, "Sek."),
         h("button", { type: "button", class: "icon-x", "aria-label": "Schritt entfernen",
-          disabled: draft.steps.length < 2, onclick: () => { draft.steps.splice(index, 1); drawSteps(); } }, "✕"));
+          disabled: draft.steps.length < 2, onclick: () => { draft.steps.splice(index, 1); drawSteps(); } }, "✕"),
+        name);
     }));
     updateTotal();
   };
@@ -1236,13 +1349,13 @@ function buildIntervalEditor(presets) {
           type: "button", class: "preset grow",
           onclick: () => { state.timerDraft = { name: p.name, repeats: p.repeats, steps: p.steps.map((x) => ({ ...x })) }; route(); },
         }, h("strong", {}, p.name),
-          h("span", { class: "muted small block" }, `${p.repeats} × ${p.steps.map((x) => `${KIND_LABEL[x.kind]} ${formatDuration(x.seconds)}`).join(" · ")}`)),
+          h("span", { class: "muted small block" }, `${p.repeats} × ${p.steps.map((x) => `${phaseName(x)} ${formatDuration(x.seconds)}`).join(" · ")}`)),
         h("button", { type: "button", class: "icon-x", "aria-label": `${p.name} löschen`,
           onclick: () => confirm(`„${p.name}“ löschen?`) && perform(() => Api.delete(`/api/timers/${p.id}`)) }, "✕")))) : null,
     list,
     h("div", { class: "actions" },
-      h("button", { type: "button", class: "btn quiet", onclick: () => { draft.steps.push({ kind: "work", seconds: 40 }); drawSteps(); } }, "+ Belastung"),
-      h("button", { type: "button", class: "btn quiet", onclick: () => { draft.steps.push({ kind: "rest", seconds: 20 }); drawSteps(); } }, "+ Pause")),
+      h("button", { type: "button", class: "btn quiet", onclick: () => { draft.steps.push({ kind: "work", seconds: 40, name: "" }); drawSteps(); } }, "+ Belastung"),
+      h("button", { type: "button", class: "btn quiet", onclick: () => { draft.steps.push({ kind: "rest", seconds: 20, name: "" }); drawSteps(); } }, "+ Pause")),
     h("div", { class: "field" }, h("label", {}, "Durchgänge (die Abfolge wird so oft gespielt)"), repeats),
     total,
     h("button", { type: "button", class: "btn primary big", onclick: () => { clock.start(draft.steps.map((s) => ({ ...s })), draft.repeats); route(); } }, "Start"),
@@ -1269,11 +1382,11 @@ function buildIntervalRun() {
     if (!r) return;
     const phase = r.phases[r.index];
     card.className = "clock-card " + (r.done ? "done" : phase.kind);
-    label.textContent = r.done ? "Geschafft!" : KIND_LABEL[phase.kind];
+    label.textContent = r.done ? "Geschafft!" : phaseName(phase);
     display.textContent = r.done ? "0:00" : formatDuration(Math.ceil(clock.remainingMs() / 1000));
     const next = r.phases[r.index + 1];
     info.textContent = r.done ? `${phase.rounds} Durchgänge abgeschlossen`
-      : `Durchgang ${phase.round} von ${phase.rounds}` + (next ? ` · danach ${KIND_LABEL[next.kind]} ${formatDuration(next.seconds)}` : " · letzter Schritt");
+      : `Durchgang ${phase.round} von ${phase.rounds}` + (next ? ` · danach ${phaseName(next)} ${formatDuration(next.seconds)}` : " · letzter Schritt");
     pauseBtn.textContent = r.paused ? "Weiter" : "Pause";
     pauseBtn.disabled = skipBtn.disabled = r.done;
   }
@@ -1511,7 +1624,6 @@ function buildSessionPage(session) {
           state.editOrder ? "Fertig mit Sortieren" : "Reihenfolge & Supersätze ändern"))
       : null,
     editable ? h("p", { class: "add-link" }, h("a", { class: "btn quiet", href: `#/add/${session.id}` }, "Übung hinzufügen")) : null,
-    live ? h("p", { class: "add-link" }, h("a", { class: "btn quiet", href: "#/timer" }, "Timer")) : null,
     h("div", { class: "finish" },
       h("button", { type: "button", class: live ? "btn" : "btn primary", onclick: finish },
         live ? "Workout beenden" : "Fertig")),
@@ -2194,7 +2306,13 @@ async function route() {
   }
 }
 
-window.addEventListener("hashchange", () => { window.scrollTo(0, 0); route(); });
+window.addEventListener("hashchange", (event) => {
+  // Beim Öffnen des Timers merken, woher man kam (z. B. aus einer Übung im Workout), damit "Zurück" dorthin führt
+  const from = new URL(event.oldURL).hash;
+  if ((location.hash || "").startsWith("#/timer") && !from.startsWith("#/timer")) state.timerReturn = from || "#/";
+  window.scrollTo(0, 0);
+  route();
+});
 
 // "Schütteln zum Widerrufen" (iOS): die Rückgängig-Aktion im Textfeld wird unterbunden.
 // Ob iOS trotzdem kurz einen Dialog zeigt, steuert das System (siehe Einstellungen, Bedienungshilfen).

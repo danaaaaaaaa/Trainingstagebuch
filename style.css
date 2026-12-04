@@ -583,3 +583,41 @@ input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-an
 /* ----- Wochenziel ----- */
 .week-goal { display: grid; gap: 8px; margin: 6px 0 12px; }
 .week-foot { display: flex; align-items: center; justify-content: space-between; }
+
+/* ----- Kopfzeile rechts: Uhren und Stoppuhr-Symbol ----- */
+.topbar-right { display: flex; align-items: center; gap: 12px; }
+.clock-btn { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+.clock-pill { margin: 0; }
+
+/* ----- Untermenüs in der Statistik ----- */
+.fold-body > .fold { margin-top: 10px; box-shadow: none; background: var(--fill); border-color: transparent;
+  -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: 16px; }
+.fold-body > .fold > summary { min-height: 50px; }
+.fold-body > .fold .fold-title { font-size: 1rem; }
+.fold-body > .fold[open] > summary { border-bottom: 1px solid var(--line); }
+.fold-body > .fold > .fold-body { padding: 4px 14px 14px; }
+.fold-body > .fold .sheet { background: var(--surface); }
+
+/* ----- Ziel-Formular nur nach Tipp ----- */
+.goal-form[hidden] { display: none; }
+
+/* ----- Lautstärke und Phasennamen im Timer ----- */
+.sound-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.sound-row input[type="range"] { flex: 1; min-width: 0; }
+.sound-value { min-width: 3.2em; text-align: right; }
+.sound-row .btn { min-height: 40px; padding: 0 14px; font-size: .95rem; }
+.step-row { flex-wrap: wrap; }
+.step-row > input[type="text"] { flex-basis: 100%; width: 100%; height: 40px; font-size: 1rem; text-align: left; font-weight: 400; }
+.brand { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-right { flex: none; }
+@media (max-width: 480px) {
+  .topbar-right { gap: 8px; }
+  .clock-btn { width: 34px; height: 34px; }
+  .clock-pill { padding: 3px 8px; font-size: .8rem; }
+}
+
+/* Datum und Uhrzeit: Wert senkrecht mittig im Kasten (iOS setzt ihn sonst nach oben) */
+input[type=date], input[type=time] { display: flex; align-items: center; line-height: normal; }
+input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-and-time-value { margin: 0; min-height: 1.3em; }
+input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit { padding: 0; }

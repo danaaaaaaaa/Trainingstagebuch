@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0b0b0e" media="(prefers-color-scheme: dark)">
   <!-- Sicherheit: Nur eigene Dateien dürfen geladen werden, keine Verbindungen ins Internet. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <!-- Damit iOS die Seite als eigene App ohne Safari-Leiste öffnet -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
@@ -25,17 +25,27 @@
   <!-- Obere Leiste: links der Name, rechts die Uhren (nur während eines Trainings) -->
   <header class="topbar">
     <a class="brand" href="#/">Trainingstagebuch</a>
-    <a class="clock-pill" id="clock-pill" href="#/timer" hidden></a>
 
-    <div class="timers" id="timers" hidden>
-      <div class="timer">
-        <span class="timer-value" id="timer-total">00:00:00</span>
-        <span class="timer-label">Training</span>
+    <div class="topbar-right">
+      <a class="clock-pill" id="clock-pill" href="#/timer" hidden></a>
+
+      <div class="timers" id="timers" hidden>
+        <div class="timer">
+          <span class="timer-value" id="timer-total">00:00:00</span>
+          <span class="timer-label">Training</span>
+        </div>
+        <div class="timer rest" id="timer-rest-box" hidden>
+          <span class="timer-value" id="timer-rest">00:00</span>
+          <span class="timer-label">Pause</span>
+        </div>
       </div>
-      <div class="timer rest" id="timer-rest-box" hidden>
-        <span class="timer-value" id="timer-rest">00:00</span>
-        <span class="timer-label">Pause</span>
-      </div>
+
+      <!-- Stoppuhr-Symbol: öffnet den Timer (Stoppuhr und Intervalle) -->
+      <a class="clock-btn" href="#/timer" aria-label="Timer öffnen">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 1.5M9.5 3h5M12 3v3"/>
+        </svg>
+      </a>
     </div>
   </header>
 
