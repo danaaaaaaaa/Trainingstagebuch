@@ -901,11 +901,13 @@ class SessionStore {
     return entry.drop_reps ? [{ reps: entry.drop_reps, weight: entry.drop_weight ?? 0 }] : [];
   }
 
-  /** Trainings mit mindestens einem Satz, passend zum Zeitraum: nur ein Monat ("2026-11"),
-   *  nur das letzte Training (last = true) oder alle. */
-  _scopedSessions(bySession, month, last) {
+  /** Trainings mit mindestens einem Satz, passend zum Zeitraum: nur ein Monat ("2026-11"), nur die
+   *  letzten `days` Tage, nur das letzte Training (last = true) oder alle. */
+  _scopedSessions(bySession, month, last, days = null) {
+    const since = days == null ? null : Date.now() - days * 86400000;
     const list = this.db.tables.sessions
-      .filter((s) => bySession.has(s.id) && (month == null || s.started_at.startsWith(month)));
+      .filter((s) => bySession.has(s.id) && (month == null || s.started_at.startsWith(month))
+        && (since == null || timeOf(s.started_at) >= since));
     if (!last) return list;
     return list.sort((a, b) => timeOf(b.started_at) - timeOf(a.started_at) || b.id - a.id).slice(0, 1);
   }
@@ -1034,6 +1036,12 @@ class SessionStore {
     return { ...this._summary(session), exercises, sets, rest: this._restStats([session]) };
   }
 
+  /** Der Abfrage-Parameter "days" (z. B. 30) als Zahl, sonst null. */
+  static daysOf(query) {
+    const days = Number(query.get("days"));
+    return Number.isInteger(days) && days >= 1 && days <= 3650 ? days : null;
+  }
+
   _find(sessionId) {
     const session = this.db.tables.sessions.find((s) => s.id === sessionId);
     if (!session) throw notFound("Training nicht gefunden.");
@@ -1088,11 +1096,11 @@ class SessionStore {
 
   /** Pro Workout: Anzahl Trainings und bewegtes Gewicht (Wiederholungen x Gewicht).
    *  Mit Monat nur dieser Monat, mit last nur das letzte Training, sonst alle Trainings. */
-  stats(month, last = false) {
+  stats(month, last = false, days = null) {
     if (month != null) SessionStore.checkMonth(month);
     const bySession = this._setsBySession();
     const rows = new Map();
-    for (const s of this._scopedSessions(bySession, month, last)) {
+    for (const s of this._scopedSessions(bySession, month, last, days)) {
       const workout = this.db.tables.workouts.find((w) => w.id === s.workout_id);
       const row = rows.get(workout.id) || {
         workout_id: workout.id, workout_name: workout.name, color: workout.color, sessions: 0, volume: 0, last_at: s.started_at,
@@ -1107,12 +1115,14 @@ class SessionStore {
 
   /** Trainingshäufigkeit: Anzahl, Durchschnitt pro Woche und Verteilung auf die Orte.
    *  Mit Monat nur dieser Monat, sonst alle Trainings. */
-  frequency(month) {
+  frequency(month, days = null) {
     if (month != null) SessionStore.checkMonth(month);
-    const list = this._scopedSessions(this._setsBySession(), month, false);
+    const list = this._scopedSessions(this._setsBySession(), month, false, days);
     let from = list.reduce((min, s) => Math.min(min, timeOf(s.started_at)), Date.now());
     let to = Date.now();
-    if (month != null) {
+    if (days != null) {
+      from = to - days * 86400000;                          // feste Spanne, auch wenn das erste Training später lag
+    } else if (month != null) {
       const [year, mon] = month.split("-").map(Number);
       from = new Date(year, mon - 1, 1).getTime();
       to = Math.min(to, new Date(year, mon, 1).getTime());
@@ -1125,11 +1135,12 @@ class SessionStore {
    *  - exercises: pro Übung Sätze, Wiederholungen und bewegtes Gewicht
    *  - timeline:  bewegtes Gewicht und Trainings pro Tag (Monat) bzw. pro Monat (Gesamt); beim letzten Training leer
    *  - latest:    beim letzten Training: Workout und Zeitpunkt, sonst null */
-  analysis(month, last = false) {
+  analysis(month, last = false, days = null) {
     if (month != null) SessionStore.checkMonth(month);
     const t = this.db.tables;
     const bySession = this._setsBySession();
-    const sessions = this._scopedSessions(bySession, month, last);
+    const sessions = this._scopedSessions(bySession, month, last, days);
+    const perDay = month != null || days != null;           // Zeitverlauf pro Tag statt pro Monat
     const ids = new Set(sessions.map((s) => s.id));
 
     // Pro Übung
@@ -1164,10 +1175,16 @@ class SessionStore {
     const buckets = new Map();
     if (last) {
       // beim letzten Training gibt es keinen Zeitverlauf
+    } else if (days != null) {
+      for (let back = days - 1; back >= 0; back--) {        // die letzten `days` Tage bis heute
+        const d = new Date(Date.now() - back * 86400000);
+        const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+        buckets.set(key, { key, volume: 0, sessions: 0 });
+      }
     } else if (month != null) {
       const [year, mon] = month.split("-").map(Number);
-      const days = new Date(year, mon, 0).getDate();
-      for (let d = 1; d <= days; d++) buckets.set(`${month}-${pad2(d)}`, { key: `${month}-${pad2(d)}`, volume: 0, sessions: 0 });
+      const dayCount = new Date(year, mon, 0).getDate();
+      for (let d = 1; d <= dayCount; d++) buckets.set(`${month}-${pad2(d)}`, { key: `${month}-${pad2(d)}`, volume: 0, sessions: 0 });
     } else if (sessions.length) {
       const first = sessions.map((s) => s.started_at.slice(0, 7)).sort()[0];
       let [year, mon] = first.split("-").map(Number);
@@ -1179,7 +1196,7 @@ class SessionStore {
       }
     }
     for (const s of sessions) {
-      const bucket = buckets.get(month != null ? s.started_at.slice(0, 10) : s.started_at.slice(0, 7));
+      const bucket = buckets.get(perDay ? s.started_at.slice(0, 10) : s.started_at.slice(0, 7));
       if (!bucket) continue;
       bucket.sessions += 1;
       bucket.volume += bySession.get(s.id).reduce((sum, e) => sum + this._volume(e), 0);
@@ -1188,7 +1205,7 @@ class SessionStore {
     const latest = last && sessions[0]
       ? { workout_name: t.workouts.find((w) => w.id === sessions[0].workout_id).name, started_at: sessions[0].started_at }
       : null;
-    return { exercises, muscles, latest, rest: this._restStats(sessions), timeline: month != null ? timeline : timeline.slice(-24) };   // Gesamt: letzte 24 Monate
+    return { exercises, muscles, latest, rest: this._restStats(sessions), timeline: perDay ? timeline : timeline.slice(-24) };   // Gesamt: letzte 24 Monate
   }
 
   /** Entwicklung der verwendeten Gewichte: pro Übung und Trainingstag das höchste Gewicht
@@ -1738,9 +1755,9 @@ class LocalServer {
     ["PATCH",  /^\/api\/exercises\/(\d+)$/,                    (q, body, id) => library.update(id, body)],
     ["GET",    /^\/api\/exercises\/(\d+)\/history$/,             (q, body, id) => sessionStore.exerciseHistory(id)],
     ["GET",    /^\/api\/sessions\/active$/,                      () => sessionStore.getActive()],
-    ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1")],
+    ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1", SessionStore.daysOf(q))],
     ["GET",    /^\/api\/sessions\/weights$/,                    () => sessionStore.weightProgress()],
-    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"))],
+    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"), SessionStore.daysOf(q))],
     ["GET",    /^\/api\/goals\/week$/,                           () => goalStore.week()],
     ["POST",   /^\/api\/goals\/week$/,                           (q, body) => goalStore.setWeek(body)],
     ["GET",    /^\/api\/goals$/,                                () => goalStore.getAll()],
@@ -1751,7 +1768,7 @@ class LocalServer {
     ["POST",   /^\/api\/timers$/,                               (q, body) => timerStore.save(body)],
     ["DELETE", /^\/api\/timers\/(\d+)$/,                        (q, body, id) => timerStore.delete(id)],
     ["POST",   /^\/api\/places$/,                               (q, body) => placeBook.rename(body)],
-    ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1")],
+    ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1", SessionStore.daysOf(q))],
     ["GET",    /^\/api\/sessions$/,                              (q) => sessionStore.getMonth(q.get("month"))],
     ["POST",   /^\/api\/sessions$/,                              (q, body) => sessionStore.start(body)],
     ["POST",   /^\/api\/sessions\/backfill$/,                    (q, body) => sessionStore.backfill(body)],

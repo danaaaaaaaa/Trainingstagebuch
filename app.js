@@ -191,7 +191,7 @@ const state = {
   timerReturn: null,                              // Seite, von der der Timer geöffnet wurde
   timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
   timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40, name: "" }, { kind: "rest", seconds: 20, name: "" }] },   // Entwurf im Editor
-  statsScope: "month",                            // Statistik: "last" = letztes Training, "month" = Monat, "all" = alles
+  statsScope: "days",                             // Statistik: "last" = letztes Training, "days" = letzte 30 Tage, "all" = alles
 };
 
 class Timers {
@@ -316,10 +316,10 @@ function fold(id, title, content, { hint = null, badge = null } = {}) {
   return el;
 }
 
-/** Abfrage-Teil für den gewählten Statistik-Zeitraum (letztes Training, Monat oder alles). */
-function scopeQuery(monthKey) {
+/** Abfrage-Teil für den gewählten Statistik-Zeitraum (letztes Training, die letzten 30 Tage oder alles). */
+function scopeQuery() {
   if (state.statsScope === "last") return "?last=1";
-  return state.statsScope === "month" ? `?month=${monthKey}` : "";
+  return state.statsScope === "days" ? "?days=30" : "";
 }
 
 async function renderHome() {
@@ -329,9 +329,9 @@ async function renderHome() {
 
   const [sessions, stats, analysis, frequency, bodyWeight, weights, goals, exercises, week] = await Promise.all([
     Api.get(`/api/sessions?month=${monthKey}`),
-    Api.get(`/api/sessions/stats${scopeQuery(monthKey)}`),
-    Api.get(`/api/sessions/analysis${scopeQuery(monthKey)}`),
-    state.statsScope === "last" ? null : Api.get(`/api/sessions/frequency${scopeQuery(monthKey)}`),
+    Api.get(`/api/sessions/stats${scopeQuery()}`),
+    Api.get(`/api/sessions/analysis${scopeQuery()}`),
+    state.statsScope === "last" ? null : Api.get(`/api/sessions/frequency${scopeQuery()}`),
     Api.get("/api/bodyweight"),
     Api.get("/api/sessions/weights"),
     Api.get("/api/goals"),
@@ -656,7 +656,7 @@ function buildMusclePie(muscles) {
 function buildAnalysis({ exercises, muscles, timeline }) {   // liefert { chart, muscles, exercises }   // timeline ist beim letzten Training leer
   if (!exercises.length) return null;
   const last = state.statsScope === "last";                       // nur das letzte Training: kein Zeitverlauf
-  const perDay = state.statsScope === "month";
+  const perDay = state.statsScope === "days";
   const label = (text, attrs) => { const el = svg("text", { class: "chart-label", ...attrs }); el.textContent = text; return el; };
   const labelOf = (key) => {                                    // Beschriftung unter der Säule
     const [year, month, day] = key.split("-");
@@ -840,7 +840,7 @@ function buildStatsTabs() {
   }, label);
   return h("div", { class: "stats-head" },
     h("div", { class: "segmented" },
-      switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all")));
+      switchButton("Letztes Training", "last"), switchButton("Letzte 30 d", "days"), switchButton("Gesamt", "all")));
 }
 
 function buildStats(rows) {
