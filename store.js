@@ -940,40 +940,67 @@ class SessionStore {
     return before.every((x) => better(entry, x));
   }
 
-  /** Zeiten zwischen aufeinanderfolgenden Sätzen in Sekunden. Zu kurze (unter 5 s, meist Eingabefehler) und zu
-   *  lange Abstände (über 15 Minuten: Unterbrechung) zählen nicht. Die Sätze müssen nach Zeit sortiert sein. */
+  /** Zeiten zwischen aufeinanderfolgenden Sätzen als [{ seconds, exercise_id }] (die Übung ist die des späteren Satzes).
+   *  Zu kurze (unter 5 s, meist Eingabefehler) und zu lange Abstände (über 15 Minuten: Unterbrechung) zählen nicht.
+   *  Die Sätze müssen nach Zeit sortiert sein. */
   static _gaps(sets) {
     const gaps = [];
     for (let i = 1; i < sets.length; i++) {
       const seconds = (timeOf(sets[i].logged_at) - timeOf(sets[i - 1].logged_at)) / 1000;
-      if (seconds >= 5 && seconds <= 15 * 60) gaps.push(seconds);
+      if (seconds >= 5 && seconds <= 15 * 60) gaps.push({ seconds, exercise_id: sets[i].exercise_id });
     }
     return gaps;
   }
 
   static _mean(list) { return list.length ? Math.round(list.reduce((a, b) => a + b, 0) / list.length) : null; }
 
+  static _median(list) {
+    const sorted = [...list].sort((a, b) => a - b), mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  /** Pausen, die massiv vom Üblichen der Übung abweichen, verfälschen die Auswertung (z. B. ein Training, das später
+   *  nachgetragen wurde: Pausen von wenigen Sekunden). Als Maßstab dient der Median der Pausen der Übung; liegt
+   *  eine Pause unter 40 % oder über dem Dreifachen davon, zählt sie nicht. Mit weniger als 4 Pausen gibt es keinen
+   *  verlässlichen Maßstab, dann bleibt alles unverändert. */
+  static _typical(gaps) {
+    const byExercise = new Map();
+    for (const g of gaps) byExercise.set(g.exercise_id, [...(byExercise.get(g.exercise_id) || []), g.seconds]);
+    const overall = gaps.length >= 4 ? SessionStore._median(gaps.map((g) => g.seconds)) : null;
+    const reference = new Map();
+    for (const [id, list] of byExercise) reference.set(id, list.length >= 4 ? SessionStore._median(list) : overall);
+    return (g) => {
+      const ref = reference.get(g.exercise_id);
+      return ref == null || (g.seconds >= ref * 0.4 && g.seconds <= ref * 3);
+    };
+  }
+
   /** Pausenzeiten von Trainings: Durchschnitt über alles, pro Training und pro Übung.
-   *  Nachgetragene Trainings haben keine echten Zeiten und zählen nicht. */
+   *  Nachgetragene Trainings haben keine echten Zeiten und zählen nicht; extreme Ausreißer werden ignoriert. */
   _restStats(sessions) {
     const t = this.db.tables;
-    const all = [], perSession = [], perExercise = new Map();
+    const perSession = [], perExercise = new Map();
+    const all = [];                                           // alle Pausen { seconds, exercise_id, session }
+    const ownGaps = [];                                       // Pausen innerhalb derselben Übung
     for (const s of sessions) {
       if (s.backfilled) continue;
       const sets = t.set_entries.filter((e) => e.session_id === s.id)
         .sort((a, b) => timeOf(a.logged_at) - timeOf(b.logged_at) || a.id - b.id);
-      const gaps = SessionStore._gaps(sets);
-      if (gaps.length) {
-        all.push(...gaps);
-        perSession.push({ id: s.id, started_at: s.started_at, workout_name: t.workouts.find((w) => w.id === s.workout_id).name, avg: SessionStore._mean(gaps) });
-      }
+      all.push(...SessionStore._gaps(sets).map((g) => ({ ...g, session: s })));
       for (const exerciseId of new Set(sets.map((e) => e.exercise_id))) {
-        const own = SessionStore._gaps(sets.filter((e) => e.exercise_id === exerciseId));
-        if (own.length) perExercise.set(exerciseId, [...(perExercise.get(exerciseId) || []), ...own]);
+        ownGaps.push(...SessionStore._gaps(sets.filter((e) => e.exercise_id === exerciseId)));
       }
     }
+    // Maßstab je Übung aus allen Pausen derselben Übung (Pausen zwischen Übungen eingeschlossen)
+    const fits = SessionStore._typical([...all, ...ownGaps]);
+    const keptAll = all.filter(fits);
+    for (const s of sessions) {
+      const mine = keptAll.filter((g) => g.session === s).map((g) => g.seconds);
+      if (mine.length) perSession.push({ id: s.id, started_at: s.started_at, workout_name: t.workouts.find((w) => w.id === s.workout_id).name, avg: SessionStore._mean(mine) });
+    }
+    for (const g of ownGaps.filter(fits)) perExercise.set(g.exercise_id, [...(perExercise.get(g.exercise_id) || []), g.seconds]);
     return {
-      average: SessionStore._mean(all),
+      average: SessionStore._mean(keptAll.map((g) => g.seconds)),
       sessions: perSession.sort((a, b) => b.started_at.localeCompare(a.started_at)),
       exercises: [...perExercise.entries()].map(([id, gaps]) => ({
         exercise_id: id, exercise_name: t.exercises.find((e) => e.id === id).name, avg: SessionStore._mean(gaps) }))
