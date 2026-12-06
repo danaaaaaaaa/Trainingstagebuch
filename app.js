@@ -192,6 +192,7 @@ const state = {
   timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
   timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40, name: "" }, { kind: "rest", seconds: 20, name: "" }] },   // Entwurf im Editor
   statsScope: "month",                            // Statistik: "last" = letztes Training, "month" = Monat, "all" = alles
+  statsWarmup: true,                              // Statistik: Aufwärmsätze mitzählen?
 };
 
 class Timers {
@@ -318,8 +319,11 @@ function fold(id, title, content, { hint = null, badge = null } = {}) {
 
 /** Abfrage-Teil für den gewählten Statistik-Zeitraum (letztes Training, Monat oder alles). */
 function scopeQuery(monthKey) {
-  if (state.statsScope === "last") return "?last=1";
-  return state.statsScope === "month" ? `?month=${monthKey}` : "";
+  const params = [];
+  if (state.statsScope === "last") params.push("last=1");
+  else if (state.statsScope === "month") params.push(`month=${monthKey}`);
+  if (!state.statsWarmup) params.push("warmup=0");
+  return params.length ? `?${params.join("&")}` : "";
 }
 
 async function renderHome() {
@@ -369,9 +373,7 @@ async function renderHome() {
       fold("goals", "Ziele", buildGoals(goals, exercises), { hint: goals.some((g) => !g.achieved_at) ? `${goals.filter((g) => !g.achieved_at).length} offen` : null }),
       fold("weights", "Gewichtsentwicklung", buildWeightProgress(weights), { hint: "pro Übung" }),
       fold("bodyweight", "Körpergewicht", buildBodyWeight(bodyWeight),
-        { hint: bodyWeight.length ? `${numberFormat.format(bodyWeight[0].kg)} kg` : "optional" }),
-      fold("data", "Daten & Sicherung", buildDataSection(),
-        { badge: backupDue() ? "Sicherung fällig" : null })),
+        { hint: bodyWeight.length ? `${numberFormat.format(bodyWeight[0].kg)} kg` : "optional" })),
   ];
 }
 
@@ -839,9 +841,15 @@ function buildStatsTabs() {
     type: "button", class: "seg" + (state.statsScope === scope ? " active" : ""),
     onclick: () => { state.statsScope = scope; route(); },
   }, label);
+  const warmupButton = (label, include) => h("button", {
+    type: "button", class: "seg" + (state.statsWarmup === include ? " active" : ""),
+    onclick: () => { state.statsWarmup = include; route(); },
+  }, label);
   return h("div", { class: "stats-head" },
     h("div", { class: "segmented" },
-      switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all")));
+      switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all")),
+    h("div", { class: "segmented warmup-seg", role: "group", "aria-label": "Aufwärmsätze" },
+      warmupButton("inkl. Warmup", true), warmupButton("exkl. Warmup", false)));
 }
 
 function buildStats(rows) {
@@ -1009,11 +1017,25 @@ function buildFrequency(data, week) {
 /** Fragt den ungefähren Standort ab und speichert ihn beim Training. Läuft im Hintergrund:
  *  Der Start wird nicht aufgehalten, und ohne Erlaubnis oder Empfang passiert einfach nichts. */
 function saveLocation(sessionId) {
-  if (!("geolocation" in navigator)) return;
+  if (!Settings.get("locationOn") || !("geolocation" in navigator)) return;
   navigator.geolocation.getCurrentPosition(
     (pos) => Api.post(`/api/sessions/${sessionId}/location`, { lat: pos.coords.latitude, lon: pos.coords.longitude }).catch(() => {}),
     () => {},
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 });
+}
+
+/** Startet nach einem gespeicherten Satz die Satzpause, wenn sie in den Einstellungen eingeschaltet ist.
+ *  Nachgetragene Trainings und bereits laufende Intervalle bleiben unberührt. */
+function startAutoRest(session) {
+  if (!Settings.get("autoRest") || session.backfilled) return;
+  if (clock.run && !clock.run.done) return;
+  clock.start([{ kind: "rest", seconds: Settings.get("restSeconds"), name: "Satzpause" }], 1);
+}
+
+/** Kurzes Aufleuchten eines Eingabefelds als Rückmeldung. */
+function flash(input) {
+  input.classList.add("changed");
+  setTimeout(() => input.classList.remove("changed"), 220);
 }
 
 
@@ -1104,6 +1126,130 @@ class Beeper {
   }
 }
 const beeper = new Beeper();
+
+/** Einstellungen dieses Geräts (localStorage). Fällt der Speicher aus, gelten sie bis zum Schließen der App. */
+class Settings {
+  static KEY = "settings";
+  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90 };
+  static _mem = null;
+
+  static all() {
+    if (!Settings._mem) {
+      let stored = {};
+      try { stored = JSON.parse(localStorage.getItem(Settings.KEY) || "{}") || {}; } catch { /* Standardwerte */ }
+      Settings._mem = { ...Settings.DEFAULTS, ...stored };
+    }
+    return Settings._mem;
+  }
+
+  static get(key) { return Settings.all()[key]; }
+
+  static set(key, value) {
+    Settings.all()[key] = value;
+    try { localStorage.setItem(Settings.KEY, JSON.stringify(Settings._mem)); } catch { /* ohne Speicher weiter */ }
+  }
+}
+
+/** Wählrad wie beim iPhone: nach oben wischen erhöht, nach unten wischen verringert den Wert.
+ *  Auch per Antippen von Vorgänger/Nachfolger, Mausrad und Pfeiltasten bedienbar. Keine Tastatur nötig. */
+class Wheel {
+  static ROW = 28;                                   // Wischstrecke in Pixeln pro Wert
+
+  /** Mögliche Dauern in Sekunden: 5er-Schritte bis 2 min, 15er bis 10 min, danach 30er-Schritte. */
+  static durations(max = 3600) {
+    const list = [];
+    for (let v = 5; v <= max; v += v < 120 ? 5 : v < 600 ? 15 : 30) list.push(v);
+    return list;
+  }
+
+  /** values: aufsteigende Liste; value: Startwert (wird bei Bedarf ergänzt); onChange(wert) meldet jede Änderung. */
+  constructor(values, value, onChange, { format = String, label = "" } = {}) {
+    this.values = values.includes(value) ? [...values] : [...values, value].sort((a, b) => a - b);
+    this.index = this.values.indexOf(value);
+    this.onChange = onChange;
+    this.format = format;
+    this.above = h("span", { class: "wheel-side" });
+    this.current = h("span", { class: "wheel-now" });
+    this.below = h("span", { class: "wheel-side" });
+    this.element = h("div", { class: "wheel", role: "spinbutton", tabindex: 0, "aria-label": label }, this.above, this.current, this.below);
+    this._bind();
+    this._draw();
+  }
+
+  get value() { return this.values[this.index]; }
+
+  _move(to) {
+    const index = Math.min(this.values.length - 1, Math.max(0, to));
+    if (index === this.index) return false;
+    this.index = index;
+    this._draw();
+    this.onChange(this.value);
+    return true;
+  }
+
+  _draw() {
+    const at = (i) => (this.values[i] === undefined ? "" : this.format(this.values[i]));
+    this.above.textContent = at(this.index + 1);       // nach oben wischen = größere Werte erscheinen oben
+    this.current.textContent = at(this.index);
+    this.below.textContent = at(this.index - 1);
+    this.element.setAttribute("aria-valuenow", String(this.value));
+    this.element.setAttribute("aria-valuetext", this.format(this.value));
+  }
+
+  _bind() {
+    const el = this.element;
+    let startY = 0, startIndex = 0, dragging = false, moved = false, samples = [], momentum = null;
+
+    el.addEventListener("pointerdown", (event) => {
+      clearInterval(momentum);
+      dragging = true; moved = false;
+      startY = event.clientY; startIndex = this.index;
+      samples = [{ y: event.clientY, t: event.timeStamp }];
+      try { el.setPointerCapture(event.pointerId); } catch { /* ignorieren */ }
+    });
+    el.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      const dy = startY - event.clientY;               // nach oben wischen = positiv
+      if (Math.abs(dy) > 4) moved = true;
+      this._move(startIndex + Math.round(dy / Wheel.ROW));
+      samples.push({ y: event.clientY, t: event.timeStamp });
+      if (samples.length > 6) samples.shift();
+    });
+    const end = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      if (!moved) {                                    // Antippen: oberer Teil = höher, unterer Teil = niedriger
+        const rect = el.getBoundingClientRect();
+        const part = (event.clientY - rect.top) / rect.height;
+        if (part < 0.34) this._move(this.index + 1); else if (part > 0.66) this._move(this.index - 1);
+        return;
+      }
+      // Schwung: schneller Wisch läuft noch ein Stück weiter
+      const a = samples[0], b = samples[samples.length - 1];
+      const speed = b.t > a.t ? (a.y - b.y) / (b.t - a.t) : 0;          // Pixel pro Millisekunde
+      let extra = Math.max(-40, Math.min(40, Math.round(speed * 260 / Wheel.ROW)));
+      if (Math.abs(extra) < 2) return;
+      momentum = setInterval(() => {
+        const dir = Math.sign(extra);
+        if (!extra || !this._move(this.index + dir)) { clearInterval(momentum); return; }
+        extra -= dir;
+      }, 45);
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", () => { dragging = false; });
+
+    let wheelSum = 0;
+    el.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      wheelSum += event.deltaY;
+      while (Math.abs(wheelSum) >= 40) { this._move(this.index + Math.sign(wheelSum)); wheelSum -= 40 * Math.sign(wheelSum); }
+    }, { passive: false });
+    el.addEventListener("keydown", (event) => {
+      const dir = { ArrowUp: 1, ArrowDown: -1, PageUp: 5, PageDown: -5 }[event.key];
+      if (dir) { event.preventDefault(); this._move(this.index + dir); }
+    });
+  }
+}
 
 /** Die Uhr läuft unabhängig von der angezeigten Seite weiter (auch während eines Workouts).
  *  Alle Zeiten werden aus Zeitstempeln berechnet, nicht aus gezählten Ticks: So bleibt sie genau,
@@ -1260,21 +1406,8 @@ async function renderTimer() {
     backLink(state.timerReturn || (state.session ? "#/session" : "#/"), "Zurück"),
     h("h1", {}, "Timer"),
     h("div", { class: "segmented timer-tabs" }, tab("Stoppuhr", "stopwatch"), tab("Intervall", "interval")),
-    buildSoundRow(),
     state.timerTab === "stopwatch" ? buildStopwatch() : (clock.run ? buildIntervalRun() : buildIntervalEditor(presets)),
   ];
-}
-
-/** Lautstärke der Timer-Töne mit Testton. */
-function buildSoundRow() {
-  const percent = h("span", { class: "muted small sound-value" }, `${Math.round(beeper.volume * 100)} %`);
-  const slider = h("input", {
-    type: "range", min: 0, max: 100, step: 5, value: Math.round(beeper.volume * 100), "aria-label": "Lautstärke",
-    oninput: () => { beeper.setVolume(Number(slider.value) / 100); percent.textContent = `${slider.value} %`; },
-  });
-  return h("div", { class: "sound-row" },
-    h("span", { class: "muted small" }, "Lautstärke"), slider, percent,
-    h("button", { type: "button", class: "btn quiet", onclick: () => { beeper.unlock(); setTimeout(() => beeper.play(880, 300), 120); } }, "Testton"));
 }
 
 /** Stoppuhr mit Rundenzeiten. */
@@ -1312,11 +1445,8 @@ function buildIntervalEditor(presets) {
   const updateTotal = () => { total.textContent = `Gesamtdauer: ${formatDuration(stepsTotal(draft))}`; };
   const drawSteps = () => {
     list.replaceChildren(...draft.steps.map((step, index) => {
-      const seconds = h("input", {
-        type: "number", inputmode: "numeric", min: 1, max: 3600, step: 1, value: step.seconds,
-        "aria-label": `${KIND_LABEL[step.kind]} in Sekunden`,
-        oninput: () => { step.seconds = Math.max(1, Math.min(3600, Math.floor(Number(seconds.value)) || 1)); updateTotal(); },
-      });
+      const seconds = new Wheel(Wheel.durations(), step.seconds, (value) => { step.seconds = value; updateTotal(); },
+        { format: formatDuration, label: `Dauer: ${KIND_LABEL[step.kind]}` });
       const name = h("input", {
         type: "text", maxlength: 30, placeholder: "Name (optional), z. B. Liegestütze", value: step.name ?? "", "aria-label": "Name der Phase",
         oninput: () => { step.name = name.value; },
@@ -1324,7 +1454,7 @@ function buildIntervalEditor(presets) {
       return h("div", { class: "row step-row " + step.kind },
         h("button", { type: "button", class: "kind", onclick: () => { step.kind = step.kind === "work" ? "rest" : "work"; drawSteps(); } },
           KIND_LABEL[step.kind]),
-        seconds, h("span", { class: "muted small" }, "Sek."),
+        seconds.element,
         h("button", { type: "button", class: "icon-x", "aria-label": "Schritt entfernen",
           disabled: draft.steps.length < 2, onclick: () => { draft.steps.splice(index, 1); drawSteps(); } }, "✕"),
         name);
@@ -1332,10 +1462,8 @@ function buildIntervalEditor(presets) {
     updateTotal();
   };
 
-  const repeats = h("input", {
-    type: "number", inputmode: "numeric", min: 1, max: 99, step: 1, value: draft.repeats, "aria-label": "Durchgänge",
-    oninput: () => { draft.repeats = Math.max(1, Math.min(99, Math.floor(Number(repeats.value)) || 1)); updateTotal(); },
-  });
+  const repeats = new Wheel(Array.from({ length: 99 }, (_, i) => i + 1), draft.repeats,
+    (value) => { draft.repeats = value; updateTotal(); }, { format: (v) => `${v} ×`, label: "Durchgänge" }).element;
   const nameInput = h("input", {
     type: "text", maxlength: 40, placeholder: "Name zum Speichern", value: draft.name, "aria-label": "Name der Abfolge",
     oninput: () => { draft.name = nameInput.value; },
@@ -1404,6 +1532,7 @@ function buildTimedSetPanel(session, exercise, doneHere) {
   const display = h("div", { class: "clock-big small" }, "0:00");
   const note = h("input", { type: "text", maxlength: 200, autocomplete: "off", placeholder: "Anmerkung (optional)", "aria-label": "Anmerkung zum Satz" });
   const saveButton = h("button", { type: "submit", class: "btn primary" }, "Satz speichern");
+  const warmup = h("input", { type: "checkbox", id: "field-warmup" });
 
   let startedAt = 0, ticker = null;
   const stopTimer = () => {
@@ -1423,23 +1552,39 @@ function buildTimedSetPanel(session, exercise, doneHere) {
   } }, "Start");
   seconds.addEventListener("input", () => { display.textContent = formatDuration(Math.max(0, Math.floor(Number(seconds.value)) || 0)); });
 
-  return h("form", {
+  const panel = h("form", {
     class: "set-panel",
     onsubmit: (event) => {
       event.preventDefault();
       if (ticker) stopTimer();
+      if (Settings.get("autoRest")) clock.unlockAudio();        // Ton darf nur nach einem Tipp starten
       saveButton.disabled = true;
-      perform(async () => announceGoals(await Api.post(`/api/sessions/${session.id}/sets`, {
-        exercise_id: exercise.id, seconds: Math.floor(Number(seconds.value)), note: note.value.trim() || null,
-      }))).finally(() => { saveButton.disabled = false; });
+      perform(async () => {
+        const saved = announceGoals(await Api.post(`/api/sessions/${session.id}/sets`, {
+          exercise_id: exercise.id, seconds: Math.floor(Number(seconds.value)), note: note.value.trim() || null,
+          warmup: warmup.checked,
+        }));
+        startAutoRest(session);
+        return saved;
+      }).finally(() => { saveButton.disabled = false; });
     },
   },
     h("h2", {}, `Satz ${doneHere + 1}`),
     display,
     toggle,
     numberField(h("label", { for: "field-seconds" }, "Zeit in Sekunden (anpassbar)"), seconds, [1, 5, 10, -1, -5, -10], 0, "Sekunden"),
+    h("label", { class: "check" }, warmup, "Aufwärmsatz"),
     note,
     saveButton);
+
+  /** Übernimmt die Zeit eines früheren Satzes aus der Liste. */
+  panel.applySet = (set) => {
+    seconds.value = set.seconds;
+    display.textContent = formatDuration(set.seconds);
+    flash(seconds);
+    panel.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+  return panel;
 }
 
 /* ----- Workout auswählen (zum Starten und zum Nachtragen) ----- */
@@ -1669,6 +1814,7 @@ async function buildExercisePage(session, exerciseId) {
     placeholder: "Anmerkung (optional)", "aria-label": "Anmerkung zum Satz",
   });
   const saveButton = h("button", { type: "submit", class: "btn primary" }, "Satz speichern");
+  const warmup = h("input", { type: "checkbox", id: "field-warmup" });
 
   // Optional: weitere Wiederholungen mit reduziertem Gewicht im selben Satz (auch mehrfach, z. B. Dropsätze).
   // Ohne Tipp auf den Knopf bleibt alles zugeklappt.
@@ -1733,25 +1879,45 @@ async function buildExercisePage(session, exerciseId) {
     class: "set-panel",
     onsubmit: (event) => {
       event.preventDefault();
+      if (Settings.get("autoRest")) clock.unlockAudio();        // Ton darf nur nach einem Tipp starten
       saveButton.disabled = true;
-      perform(async () => announceGoals(await Api.post(`/api/sessions/${session.id}/sets`, {
-        exercise_id: exercise.id,
-        reps: Number(reps.value),
-        weight: Number(weight.value) || 0,
-        bodyweight: bodyweight.checked,
-        note: note.value.trim() || null,
-        drops: dropRows.map((d) => ({ reps: Number(d.reps.value), weight: Number(d.weight.value) || 0 })),
-      }))).finally(() => { saveButton.disabled = false; });
+      perform(async () => {
+        const saved = announceGoals(await Api.post(`/api/sessions/${session.id}/sets`, {
+          exercise_id: exercise.id,
+          reps: Number(reps.value),
+          weight: Number(weight.value) || 0,
+          bodyweight: bodyweight.checked,
+          warmup: warmup.checked,
+          note: note.value.trim() || null,
+          drops: dropRows.map((d) => ({ reps: Number(d.reps.value), weight: Number(d.weight.value) || 0 })),
+        }));
+        startAutoRest(session);
+        return saved;
+      }).finally(() => { saveButton.disabled = false; });
     },
   },
     h("h2", {}, `Satz ${doneHere + 1}`),
     fieldsBox,
     h("label", { class: "check" }, bodyweight, "Körpergewicht (z. B. Klimmzüge)"),
+    h("label", { class: "check" }, warmup, "Aufwärmsatz"),
     dropList,
     dropToggle,
     note,
     saveButton);
 
+  /** Übernimmt Wiederholungen und/oder Gewicht eines früheren Satzes aus der Liste ins Formular. */
+  form.applySet = (set, part) => {
+    if (part !== "weight") { reps.value = set.reps; flash(reps); }
+    if (part !== "reps") {
+      bodyweight.checked = Boolean(set.bodyweight);
+      weight.value = set.bodyweight && set.weight === 0 ? "" : set.weight;
+      syncWeightField();
+      flash(weight);
+    }
+    form.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+
+  const entryForm = exercise.timed ? buildTimedSetPanel(session, exercise, doneHere) : form;
   return [
     backLink(sessionHref(session), "Übungen"),
     h("div", { class: "title-row" },
@@ -1759,9 +1925,9 @@ async function buildExercisePage(session, exerciseId) {
       h("a", { class: "btn quiet", href: `#/swap/${session.id}/${exercise.id}` }, "Übung tauschen")),
     exercise.image_url ? h("img", { class: "hero", src: exercise.image_url, alt: exercise.name }) : null,
     buildProgressionHint(history),
-    exercise.timed ? buildTimedSetPanel(session, exercise, doneHere) : form,
+    entryForm,
     buildProgressChart(history),
-    buildHistory(history, session),
+    buildHistory(history, session, entryForm),
   ];
 }
 
@@ -1773,7 +1939,7 @@ async function buildExercisePage(session, exerciseId) {
  *  Reine Körpergewichtsübungen (Gewicht 0) bekommen keinen Hinweis. */
 function buildProgressionHint(history) {
   const NEEDED = 5, DAYS = 60;
-  const trainings = Object.values(groupBy(history, (s) => s.session_id)).map((sets) => ({
+  const trainings = Object.values(groupBy(history.filter((s) => !s.warmup), (s) => s.session_id)).map((sets) => ({
     sorted: [...sets].sort((a, b) => b.weight - a.weight || b.reps - a.reps),      // schwerster Satz zuerst
     at: Math.max(...sets.map((s) => new Date(s.logged_at).getTime())),
   })).sort((a, b) => b.at - a.at);                                                  // neuestes Training zuerst
@@ -1873,17 +2039,43 @@ function setTotals(sets) {
       : `${volumeFormat.format(reps)} Wdh.` + (volume > 0 ? ` · ${volumeFormat.format(volume)} kg` : "")));
 }
 
-function buildHistory(history, session) {
+/** Liste der bisherigen Sätze. Ein Tipp auf einen Satz klappt Aktionen auf: Wiederholungen und/oder Gewicht
+ *  (bzw. die Zeit) gezielt ins Formular übernehmen oder den Satz als Aufwärmsatz markieren. */
+function buildHistory(history, session, form) {
   if (!history.length) return null;
 
   const todayKey = dayKey(new Date());
   const groups = groupBy(history, (s) => dayKey(new Date(s.logged_at)));   // Server liefert neueste zuerst
   const days = Object.keys(groups).sort().reverse();
+  let openActions = null;                                                  // gerade aufgeklappte Aktionen
 
   const removeSet = (set) => {
     // Sätze aus früheren Trainings nur nach Rückfrage löschen
     if (set.session_id !== session.id && !confirm("Diesen Satz aus einem früheren Training löschen?")) return;
     perform(() => Api.delete(`/api/sessions/${set.session_id}/sets/${set.id}`));
+  };
+
+  const toggle = (actions) => {
+    if (openActions && openActions !== actions) openActions.hidden = true;
+    actions.hidden = !actions.hidden;
+    openActions = actions.hidden ? null : actions;
+  };
+
+  const buildActions = (set) => {
+    const take = (part) => { form.applySet(set, part); actions.hidden = true; openActions = null; };
+    const button = (label, part) => h("button", { type: "button", class: "btn", onclick: () => take(part) }, label);
+    const weightText = set.bodyweight
+      ? (set.weight > 0 ? `+${numberFormat.format(set.weight)} kg` : "Körpergewicht")
+      : `${numberFormat.format(set.weight)} kg`;
+    const actions = h("div", { class: "set-actions", hidden: true },
+      h("span", { class: "muted small" }, "Übernehmen:"),
+      h("div", { class: "set-actions-row" }, set.seconds
+        ? [button(`Zeit ${formatDuration(set.seconds)}`, "seconds")]
+        : [button(`${set.reps} Wdh.`, "reps"), button(weightText, "weight"), button("Beides", "both")]),
+      h("button", { type: "button", class: "btn quiet", onclick: () => perform(() =>
+        Api.post(`/api/sessions/${set.session_id}/sets/${set.id}/warmup`, { warmup: !set.warmup })) },
+        set.warmup ? "Nicht mehr als Aufwärmsatz markieren" : "Als Aufwärmsatz markieren"));
+    return actions;
   };
 
   return h("section", { class: "history", "aria-label": "Bisherige Sätze" },
@@ -1893,15 +2085,23 @@ function buildHistory(history, session) {
         h("div", { class: "history-head" },
           key === todayKey ? h("span", { class: "today-tag" }, "Heute") : null,
           h("h3", {}, formatDay(key))),
-        h("div", { class: "sheet" }, sets.map((set, index) =>
-          h("div", { class: "row set-row" },
+        h("div", { class: "sheet" }, sets.map((set, index) => {
+          const actions = buildActions(set);
+          const row = h("div", {
+            class: "row set-row tappable", role: "button", tabindex: 0, "aria-label": `Satz ${sets.length - index}: Optionen`,
+            onclick: (event) => { if (!event.target.closest(".icon-x")) toggle(actions); },
+            onkeydown: (event) => { if ((event.key === "Enter" || event.key === " ") && event.target === row) { event.preventDefault(); toggle(actions); } },
+          },
             h("span", { class: "no" }, `Satz ${sets.length - index}`),
             h("span", { class: "result-block" },
               h("span", { class: "result" }, formatSet(set),
+                set.warmup ? h("span", { class: "tag-warmup" }, "Aufwärmen") : null,
                 set.pr ? h("span", { class: "pr", title: "Neue Bestleistung" }, "★ Bestleistung") : null),
               set.note ? h("span", { class: "note" }, set.note) : null),
             h("span", { class: "time" }, formatTime(set.logged_at)),
-            h("button", { type: "button", class: "icon-x", "aria-label": "Satz löschen", onclick: () => removeSet(set) }, "✕"))),
+            h("button", { type: "button", class: "icon-x", "aria-label": "Satz löschen", onclick: () => removeSet(set) }, "✕"));
+          return h("div", { class: "set-item" }, row, actions);
+        }),
           setTotals(sets)));
     }));
 }
@@ -2259,6 +2459,59 @@ function buildExercisePicker({ library, excludeIds, submitLabel, onSubmit }) {
 }
 
 
+/* ----- Einstellungen ----- */
+
+/** Zeile mit Schalter: Titel, kurze Erklärung, Umschalter. */
+function switchRow(title, hint, checked, onChange) {
+  const input = h("input", { type: "checkbox", class: "switch", checked, onchange: () => onChange(input.checked) });
+  return h("label", { class: "row switch-row" },
+    h("span", { class: "grow" }, h("strong", {}, title), h("span", { class: "muted small block" }, hint)),
+    input);
+}
+
+/** Lautstärke der Timer-Töne mit Testton. */
+function buildSoundRow() {
+  const percent = h("span", { class: "muted small sound-value" }, `${Math.round(beeper.volume * 100)} %`);
+  const slider = h("input", {
+    type: "range", min: 0, max: 100, step: 5, value: Math.round(beeper.volume * 100), "aria-label": "Lautstärke",
+    oninput: () => { beeper.setVolume(Number(slider.value) / 100); percent.textContent = `${slider.value} %`; },
+  });
+  return h("div", { class: "sound-row" },
+    slider, percent,
+    h("button", { type: "button", class: "btn quiet", onclick: () => { beeper.unlock(); setTimeout(() => beeper.play(880, 300), 120); } }, "Testton"));
+}
+
+async function renderSettings() {
+  const restWheel = new Wheel(Wheel.durations(900), Settings.get("restSeconds"),
+    (value) => Settings.set("restSeconds", value), { format: formatDuration, label: "Dauer der Satzpause" });
+  const restRow = h("div", { class: "row setting-extra", hidden: !Settings.get("autoRest") },
+    h("span", { class: "grow muted" }, "Dauer der Satzpause (Minuten:Sekunden)"), restWheel.element);
+
+  return [
+    backLink("#/", "Kalender"),
+    h("h1", {}, "Einstellungen"),
+
+    h("h2", {}, "Training"),
+    h("div", { class: "sheet" },
+      switchRow("Standort speichern", "Merkt sich beim Start den ungefähren Ort für die Auswertung der Trainingsorte.",
+        Settings.get("locationOn"), (on) => Settings.set("locationOn", on)),
+      switchRow("Automatische Satzpause", "Startet nach jedem gespeicherten Satz einen Pausen-Timer mit Signalton.",
+        Settings.get("autoRest"), (on) => {
+          Settings.set("autoRest", on);
+          restRow.hidden = !on;
+          if (on) beeper.unlock();                                  // Tipp des Nutzers: Ton freischalten
+        }),
+      restRow),
+
+    h("h2", {}, "Lautstärke"),
+    buildSoundRow(),
+
+    h("h2", {}, "Sicherung"),
+    buildDataSection(),
+  ];
+}
+
+
 /* ---------------------------------------------------------------------
    5. Router: Adresse (#/...) -> Ansicht
    --------------------------------------------------------------------- */
@@ -2276,6 +2529,7 @@ const routes = [
   [/^#\/swap\/(\d+)\/(\d+)$/, renderSwap],
   [/^#\/add\/(\d+)$/, renderAddExercise],
   [/^#\/timer$/, renderTimer],
+  [/^#\/settings$/, renderSettings],
   [/^#\/muscles$/, renderMuscles],
   [/^#\/edit\/(\d+)$/, renderEditExercise],
 ];
@@ -2290,6 +2544,7 @@ async function route() {
     muscleNames = (await Api.get("/api/muscles")).map((m) => m.name);
     Timers.update();
     clockPill();
+    document.getElementById("gear-btn")?.classList.toggle("due", backupDue());   // Punkt am Zahnrad: Sicherung fällig
 
     const hash = location.hash || "#/";
     for (const [pattern, view] of routes) {

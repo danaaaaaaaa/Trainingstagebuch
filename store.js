@@ -707,7 +707,7 @@ class GoalStore {
   /** Bester bisheriger Wert zum Ziel (als Text) oder null. */
   _best(goal) {
     if (goal.kind === "free") return null;
-    const sets = this.db.tables.set_entries.filter((e) => e.exercise_id === goal.exercise_id);
+    const sets = this.db.tables.set_entries.filter((e) => e.exercise_id === goal.exercise_id && !e.warmup);
     if (goal.kind === "weight") {
       const best = Math.max(0, ...sets.filter((e) => e.reps >= goal.min_reps).map((e) => e.weight));
       return best > 0 ? `${best} kg`.replace(".", ",") : null;
@@ -835,6 +835,7 @@ class GoalStore {
    *  Gespeichert wird vom Aufrufer. */
   check(entry) {
     const reached = [];
+    if (entry.warmup) return reached;                      // Aufwärmsätze erfüllen keine Ziele
     for (const goal of this.db.tables.goals) {
       if (goal.achieved_at || goal.exercise_id !== entry.exercise_id) continue;
       const met = goal.kind === "weight" ? entry.weight >= goal.target && entry.reps >= goal.min_reps
@@ -859,9 +860,11 @@ class SessionStore {
 
   // ---------- Hilfen zum Zusammenbauen der Antworten ----------
 
-  _setsBySession() {
+  /** Sätze nach Training gruppiert. Mit includeWarmup = false bleiben Aufwärmsätze außen vor. */
+  _setsBySession(includeWarmup = true) {
     const map = new Map();
     for (const e of this.db.tables.set_entries) {
+      if (!includeWarmup && e.warmup) continue;
       if (!map.has(e.session_id)) map.set(e.session_id, []);
       map.get(e.session_id).push(e);
     }
@@ -925,8 +928,9 @@ class SessionStore {
    *  Zeitübung = längere Zeit; sonst höheres Gewicht, bei gleichem Gewicht mehr Wiederholungen.
    *  Der allererste Satz einer Übung zählt nicht. Wird bei Bedarf berechnet, bleibt also auch nach dem Löschen von Sätzen korrekt. */
   _isPr(entry) {
+    if (entry.warmup) return false;                        // Aufwärmsätze zählen nicht als Bestleistung
     const when = timeOf(entry.logged_at);
-    const before = this.db.tables.set_entries.filter((x) => x.exercise_id === entry.exercise_id && x.id !== entry.id
+    const before = this.db.tables.set_entries.filter((x) => x.exercise_id === entry.exercise_id && x.id !== entry.id && !x.warmup
       && (timeOf(x.logged_at) < when || (timeOf(x.logged_at) === when && x.id < entry.id)));
     if (!before.length) return false;
     const better = (a, b) => (a.seconds || b.seconds)
@@ -983,6 +987,7 @@ class SessionStore {
       exercise_name: exercise.name, reps: entry.reps, weight: entry.weight,
       bodyweight: Boolean(entry.bodyweight), note: entry.note ?? null, logged_at: entry.logged_at,
       seconds: entry.seconds ?? null,                      // nur bei Zeitübungen
+      warmup: Boolean(entry.warmup),                       // Aufwärmsatz (zählt nicht für Bestleistung und Ziele)
       pr: this._isPr(entry),                               // neue Bestleistung der Übung
       drops: this._drops(entry).map((d) => ({ reps: d.reps, weight: d.weight })),
       body_kg: entry.bodyweight ? this._bodyKgOn(entry.logged_at.slice(0, 10)) : null,   // letztes bekanntes Körpergewicht
@@ -1055,9 +1060,9 @@ class SessionStore {
 
   /** Pro Workout: Anzahl Trainings und bewegtes Gewicht (Wiederholungen x Gewicht).
    *  Mit Monat nur dieser Monat, mit last nur das letzte Training, sonst alle Trainings. */
-  stats(month, last = false) {
+  stats(month, last = false, warmup = true) {
     if (month != null) SessionStore.checkMonth(month);
-    const bySession = this._setsBySession();
+    const bySession = this._setsBySession(warmup);
     const rows = new Map();
     for (const s of this._scopedSessions(bySession, month, last)) {
       const workout = this.db.tables.workouts.find((w) => w.id === s.workout_id);
@@ -1074,9 +1079,9 @@ class SessionStore {
 
   /** Trainingshäufigkeit: Anzahl, Durchschnitt pro Woche und Verteilung auf die Orte.
    *  Mit Monat nur dieser Monat, sonst alle Trainings. */
-  frequency(month) {
+  frequency(month, warmup = true) {
     if (month != null) SessionStore.checkMonth(month);
-    const list = this._scopedSessions(this._setsBySession(), month, false);
+    const list = this._scopedSessions(this._setsBySession(warmup), month, false);
     let from = list.reduce((min, s) => Math.min(min, timeOf(s.started_at)), Date.now());
     let to = Date.now();
     if (month != null) {
@@ -1092,17 +1097,17 @@ class SessionStore {
    *  - exercises: pro Übung Sätze, Wiederholungen und bewegtes Gewicht
    *  - timeline:  bewegtes Gewicht und Trainings pro Tag (Monat) bzw. pro Monat (Gesamt); beim letzten Training leer
    *  - latest:    beim letzten Training: Workout und Zeitpunkt, sonst null */
-  analysis(month, last = false) {
+  analysis(month, last = false, warmup = true) {
     if (month != null) SessionStore.checkMonth(month);
     const t = this.db.tables;
-    const bySession = this._setsBySession();
+    const bySession = this._setsBySession(warmup);
     const sessions = this._scopedSessions(bySession, month, last);
     const ids = new Set(sessions.map((s) => s.id));
 
     // Pro Übung
     const perExercise = new Map();
     for (const e of t.set_entries) {
-      if (!ids.has(e.session_id)) continue;
+      if (!ids.has(e.session_id) || (!warmup && e.warmup)) continue;
       const row = perExercise.get(e.exercise_id) || {
         exercise_id: e.exercise_id, exercise_name: t.exercises.find((x) => x.id === e.exercise_id).name,
         sets: 0, reps: 0, volume: 0, seconds: 0,
@@ -1165,7 +1170,7 @@ class SessionStore {
     const perExercise = new Map();
     for (const entry of t.set_entries) {
       const load = this._load(entry);
-      if (!(load > 0)) continue;
+      if (!(load > 0) || entry.warmup) continue;
       const days = perExercise.get(entry.exercise_id) || new Map();
       const day = entry.logged_at.slice(0, 10);
       const best = days.get(day);
@@ -1397,6 +1402,7 @@ class SessionStore {
     if (!Number.isInteger(d.exercise_id) || !Number.isInteger(d.reps) || d.reps < 1 || d.reps > 1000
         || typeof weight !== "number" || !(weight >= 0 && weight <= 1000)
         || (d.bodyweight != null && typeof d.bodyweight !== "boolean")
+        || (d.warmup != null && typeof d.warmup !== "boolean")
         || (note != null && note.length > 200)) throw invalid();
     // Optional: weitere Wiederholungen mit reduziertem Gewicht im selben Satz
     // (mehrere möglich, z. B. für Dropsätze: 6 × 60 kg → 4 × 50 kg → 3 × 40 kg)
@@ -1415,6 +1421,7 @@ class SessionStore {
       logged_at: session.backfilled ? session.started_at : nowIso(),
     };
     if (timed) entry.seconds = d.seconds;
+    if (d.warmup) entry.warmup = 1;
     if (drops.length) entry.drops = drops.map((x) => ({ reps: x.reps, weight: x.weight }));
     const weekBefore = this.goals.weekCount();
     t.set_entries.push(entry);
@@ -1424,6 +1431,16 @@ class SessionStore {
     const reached = this.goals.check(entry);                // erfüllte Ziele automatisch abhaken
     await this.db.persist();
     return { ...this._setView(entry), reached, week_reached: weekReached ? `${weekAfter} von ${weekGoal} Trainings` : null };
+  }
+
+  /** Markiert einen vorhandenen Satz als Aufwärmsatz bzw. hebt die Markierung auf. */
+  async setWarmup(sessionId, setId, data) {
+    const entry = this.db.tables.set_entries.find((e) => e.id === setId && e.session_id === sessionId);
+    if (!entry) throw notFound("Satz nicht gefunden.");
+    if (typeof data?.warmup !== "boolean") throw invalid();
+    if (data.warmup) entry.warmup = 1; else delete entry.warmup;
+    await this.db.persist();
+    return this._setView(entry);
   }
 
   /** Löscht einen Satz (auch aus früheren Trainings). */
@@ -1673,9 +1690,9 @@ class LocalServer {
     ["PATCH",  /^\/api\/exercises\/(\d+)$/,                    (q, body, id) => library.update(id, body)],
     ["GET",    /^\/api\/exercises\/(\d+)\/history$/,             (q, body, id) => sessionStore.exerciseHistory(id)],
     ["GET",    /^\/api\/sessions\/active$/,                      () => sessionStore.getActive()],
-    ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1")],
+    ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1", q.get("warmup") !== "0")],
     ["GET",    /^\/api\/sessions\/weights$/,                    () => sessionStore.weightProgress()],
-    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"))],
+    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"), q.get("warmup") !== "0")],
     ["GET",    /^\/api\/goals\/week$/,                           () => goalStore.week()],
     ["POST",   /^\/api\/goals\/week$/,                           (q, body) => goalStore.setWeek(body)],
     ["GET",    /^\/api\/goals$/,                                () => goalStore.getAll()],
@@ -1686,7 +1703,7 @@ class LocalServer {
     ["POST",   /^\/api\/timers$/,                               (q, body) => timerStore.save(body)],
     ["DELETE", /^\/api\/timers\/(\d+)$/,                        (q, body, id) => timerStore.delete(id)],
     ["POST",   /^\/api\/places$/,                               (q, body) => placeBook.rename(body)],
-    ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1")],
+    ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1", q.get("warmup") !== "0")],
     ["GET",    /^\/api\/sessions$/,                              (q) => sessionStore.getMonth(q.get("month"))],
     ["POST",   /^\/api\/sessions$/,                              (q, body) => sessionStore.start(body)],
     ["POST",   /^\/api\/sessions\/backfill$/,                    (q, body) => sessionStore.backfill(body)],
@@ -1699,6 +1716,7 @@ class LocalServer {
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/link$/, (q, body, id, ex) => sessionStore.linkExercise(id, ex, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises$/,           (q, body, id) => sessionStore.addExercise(id, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/sets$/,                 (q, body, id) => sessionStore.addSet(id, body)],
+    ["POST",   /^\/api\/sessions\/(\d+)\/sets\/(\d+)\/warmup$/,   (q, body, id, setId) => sessionStore.setWarmup(id, setId, body)],
     ["DELETE", /^\/api\/sessions\/(\d+)\/sets\/(\d+)$/,          (q, body, id, setId) => sessionStore.deleteSet(id, setId)],
   ];
 
