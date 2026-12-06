@@ -609,14 +609,15 @@ class PlaceBook {
       let group = this._near(groups, point);
       if (!group) {
         const known = this._near(named, point);
-        group = { ...(known ?? point), name: known?.name ?? null, sessions: 0, last_at: s.started_at };
+        group = { ...(known ?? point), name: known?.name ?? null, address: null, sessions: 0, last_at: s.started_at };
         groups.push(group);
       }
+      if (!group.address && s.address) group.address = s.address;       // Adresse aus dem ersten Training, das eine hat
       group.sessions += 1;
       if (s.started_at > group.last_at) group.last_at = s.started_at;
     }
     groups.sort((a, b) => b.sessions - a.sessions);
-    return { places: groups.map(({ lat, lon, name, sessions: count, last_at }) => ({ lat, lon, name, sessions: count, last_at })), without };
+    return { places: groups.map(({ lat, lon, name, address, sessions: count, last_at }) => ({ lat, lon, name, address, sessions: count, last_at })), without };
   }
 
   /** Gibt dem Ort an diesem Punkt einen Namen; ein leerer Name entfernt ihn wieder. */
@@ -860,11 +861,10 @@ class SessionStore {
 
   // ---------- Hilfen zum Zusammenbauen der Antworten ----------
 
-  /** Sätze nach Training gruppiert. Mit includeWarmup = false bleiben Aufwärmsätze außen vor. */
-  _setsBySession(includeWarmup = true) {
+  /** Sätze nach Training gruppiert (Aufwärmsätze zählen mit). */
+  _setsBySession() {
     const map = new Map();
     for (const e of this.db.tables.set_entries) {
-      if (!includeWarmup && e.warmup) continue;
       if (!map.has(e.session_id)) map.set(e.session_id, []);
       map.get(e.session_id).push(e);
     }
@@ -919,6 +919,7 @@ class SessionStore {
       workout_name: workout.name, color: workout.color,
       started_at: session.started_at, ended_at: session.ended_at ?? null,
       backfilled: Boolean(session.backfilled),
+      address: session.address || null,                      // Adresse des Standorts (falls ermittelt)
       set_count: sets.length,
       total_volume: sets.reduce((sum, e) => sum + this._volume(e), 0),
     };
@@ -1060,9 +1061,9 @@ class SessionStore {
 
   /** Pro Workout: Anzahl Trainings und bewegtes Gewicht (Wiederholungen x Gewicht).
    *  Mit Monat nur dieser Monat, mit last nur das letzte Training, sonst alle Trainings. */
-  stats(month, last = false, warmup = true) {
+  stats(month, last = false) {
     if (month != null) SessionStore.checkMonth(month);
-    const bySession = this._setsBySession(warmup);
+    const bySession = this._setsBySession();
     const rows = new Map();
     for (const s of this._scopedSessions(bySession, month, last)) {
       const workout = this.db.tables.workouts.find((w) => w.id === s.workout_id);
@@ -1079,9 +1080,9 @@ class SessionStore {
 
   /** Trainingshäufigkeit: Anzahl, Durchschnitt pro Woche und Verteilung auf die Orte.
    *  Mit Monat nur dieser Monat, sonst alle Trainings. */
-  frequency(month, warmup = true) {
+  frequency(month) {
     if (month != null) SessionStore.checkMonth(month);
-    const list = this._scopedSessions(this._setsBySession(warmup), month, false);
+    const list = this._scopedSessions(this._setsBySession(), month, false);
     let from = list.reduce((min, s) => Math.min(min, timeOf(s.started_at)), Date.now());
     let to = Date.now();
     if (month != null) {
@@ -1097,17 +1098,17 @@ class SessionStore {
    *  - exercises: pro Übung Sätze, Wiederholungen und bewegtes Gewicht
    *  - timeline:  bewegtes Gewicht und Trainings pro Tag (Monat) bzw. pro Monat (Gesamt); beim letzten Training leer
    *  - latest:    beim letzten Training: Workout und Zeitpunkt, sonst null */
-  analysis(month, last = false, warmup = true) {
+  analysis(month, last = false) {
     if (month != null) SessionStore.checkMonth(month);
     const t = this.db.tables;
-    const bySession = this._setsBySession(warmup);
+    const bySession = this._setsBySession();
     const sessions = this._scopedSessions(bySession, month, last);
     const ids = new Set(sessions.map((s) => s.id));
 
     // Pro Übung
     const perExercise = new Map();
     for (const e of t.set_entries) {
-      if (!ids.has(e.session_id) || (!warmup && e.warmup)) continue;
+      if (!ids.has(e.session_id)) continue;
       const row = perExercise.get(e.exercise_id) || {
         exercise_id: e.exercise_id, exercise_name: t.exercises.find((x) => x.id === e.exercise_id).name,
         sets: 0, reps: 0, volume: 0, seconds: 0,
@@ -1231,6 +1232,26 @@ class SessionStore {
     session.lon = Math.round(lon * 1e4) / 1e4;
     await this.db.persist();
     return null;
+  }
+
+  /** Speichert die Adresse zum Standort eines Trainings (wird von der Oberfläche per Adresssuche ermittelt).
+   *  Ein leerer Text bedeutet: Es wurde gesucht, aber nichts gefunden. */
+  async setAddress(id, data) {
+    const session = this.db.tables.sessions.find((s) => s.id === Number(id));
+    if (!session || typeof session.lat !== "number") throw notFound("Training mit Standort nicht gefunden.");
+    if (typeof data?.address !== "string" || data.address.length > 200) throw invalid();
+    session.address = data.address.trim();
+    await this.db.persist();
+    return null;
+  }
+
+  /** Trainings mit Standort, aber ohne Adresse (höchstens 5 pro Abruf, neueste zuerst). */
+  needingAddress() {
+    return this.db.tables.sessions
+      .filter((s) => typeof s.lat === "number" && typeof s.lon === "number" && s.address == null)
+      .sort((a, b) => timeOf(b.started_at) - timeOf(a.started_at))
+      .slice(0, 5)
+      .map((s) => ({ id: s.id, lat: s.lat, lon: s.lon }));
   }
 
   /** Legt ein Training in der Vergangenheit an. Es gilt sofort als beendet,
@@ -1690,9 +1711,9 @@ class LocalServer {
     ["PATCH",  /^\/api\/exercises\/(\d+)$/,                    (q, body, id) => library.update(id, body)],
     ["GET",    /^\/api\/exercises\/(\d+)\/history$/,             (q, body, id) => sessionStore.exerciseHistory(id)],
     ["GET",    /^\/api\/sessions\/active$/,                      () => sessionStore.getActive()],
-    ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1", q.get("warmup") !== "0")],
+    ["GET",    /^\/api\/sessions\/stats$/,                       (q) => sessionStore.stats(q.get("month"), q.get("last") === "1")],
     ["GET",    /^\/api\/sessions\/weights$/,                    () => sessionStore.weightProgress()],
-    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"), q.get("warmup") !== "0")],
+    ["GET",    /^\/api\/sessions\/frequency$/,                (q) => sessionStore.frequency(q.get("month"))],
     ["GET",    /^\/api\/goals\/week$/,                           () => goalStore.week()],
     ["POST",   /^\/api\/goals\/week$/,                           (q, body) => goalStore.setWeek(body)],
     ["GET",    /^\/api\/goals$/,                                () => goalStore.getAll()],
@@ -1703,13 +1724,15 @@ class LocalServer {
     ["POST",   /^\/api\/timers$/,                               (q, body) => timerStore.save(body)],
     ["DELETE", /^\/api\/timers\/(\d+)$/,                        (q, body, id) => timerStore.delete(id)],
     ["POST",   /^\/api\/places$/,                               (q, body) => placeBook.rename(body)],
-    ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1", q.get("warmup") !== "0")],
+    ["GET",    /^\/api\/sessions\/analysis$/,                   (q) => sessionStore.analysis(q.get("month"), q.get("last") === "1")],
     ["GET",    /^\/api\/sessions$/,                              (q) => sessionStore.getMonth(q.get("month"))],
     ["POST",   /^\/api\/sessions$/,                              (q, body) => sessionStore.start(body)],
     ["POST",   /^\/api\/sessions\/backfill$/,                    (q, body) => sessionStore.backfill(body)],
     ["GET",    /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.get(id)],
     ["DELETE", /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.delete(id)],
     ["POST",   /^\/api\/sessions\/(\d+)\/location$/,           (q, body, id) => sessionStore.setLocation(id, body)],
+    ["POST",   /^\/api\/sessions\/(\d+)\/address$/,            (q, body, id) => sessionStore.setAddress(id, body)],
+    ["GET",    /^\/api\/sessions\/needing-address$/,           () => sessionStore.needingAddress()],
     ["POST",   /^\/api\/sessions\/(\d+)\/finish$/,               (q, body, id) => sessionStore.finish(id)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/replace$/, (q, body, id, ex) => sessionStore.replaceExercise(id, ex, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/move$/, (q, body, id, ex) => sessionStore.moveExercise(id, ex, body)],

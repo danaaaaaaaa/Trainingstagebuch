@@ -192,7 +192,6 @@ const state = {
   timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
   timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40, name: "" }, { kind: "rest", seconds: 20, name: "" }] },   // Entwurf im Editor
   statsScope: "month",                            // Statistik: "last" = letztes Training, "month" = Monat, "all" = alles
-  statsWarmup: true,                              // Statistik: Aufwärmsätze mitzählen?
 };
 
 class Timers {
@@ -319,11 +318,8 @@ function fold(id, title, content, { hint = null, badge = null } = {}) {
 
 /** Abfrage-Teil für den gewählten Statistik-Zeitraum (letztes Training, Monat oder alles). */
 function scopeQuery(monthKey) {
-  const params = [];
-  if (state.statsScope === "last") params.push("last=1");
-  else if (state.statsScope === "month") params.push(`month=${monthKey}`);
-  if (!state.statsWarmup) params.push("warmup=0");
-  return params.length ? `?${params.join("&")}` : "";
+  if (state.statsScope === "last") return "?last=1";
+  return state.statsScope === "month" ? `?month=${monthKey}` : "";
 }
 
 async function renderHome() {
@@ -804,6 +800,7 @@ function buildDayDetail(key, sessions) {
           h("h3", {}, session.workout_name),
           h("span", { class: "muted small" }, timeText)),
         h("p", { class: "muted small" }, `Bewegtes Gewicht: ${volumeFormat.format(session.total_volume)} kg`),
+        session.address ? h("p", { class: "muted small" }, `📍 ${session.address}`) : null,
         [...byExercise.values()].map(({ name, sets }) =>
           h("div", { class: "detail-ex" },
             h("strong", {}, name),
@@ -841,15 +838,9 @@ function buildStatsTabs() {
     type: "button", class: "seg" + (state.statsScope === scope ? " active" : ""),
     onclick: () => { state.statsScope = scope; route(); },
   }, label);
-  const warmupButton = (label, include) => h("button", {
-    type: "button", class: "seg" + (state.statsWarmup === include ? " active" : ""),
-    onclick: () => { state.statsWarmup = include; route(); },
-  }, label);
   return h("div", { class: "stats-head" },
     h("div", { class: "segmented" },
-      switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all")),
-    h("div", { class: "segmented warmup-seg", role: "group", "aria-label": "Aufwärmsätze" },
-      warmupButton("inkl. Warmup", true), warmupButton("exkl. Warmup", false)));
+      switchButton("Letztes Training", "last"), switchButton("Dieser Monat", "month"), switchButton("Gesamt", "all")));
 }
 
 function buildStats(rows) {
@@ -989,7 +980,8 @@ function buildFrequency(data, week) {
   const hasData = Boolean(data && data.sessions);          // beim letzten Training gibt es nur das Wochenziel
   const perWeek = hasData ? numberFormat.format(Math.round(data.per_week * 10) / 10) : "";
   const info = makeInfo("Der Standort wird beim Start eines Trainings gespeichert, wenn du ihn erlaubst. "
-    + "Er bleibt auf deinem Gerät. Trainings in der Nähe (ca. 150 m) zählen als derselbe Ort. "
+    + "Die Koordinaten bleiben auf deinem Gerät; nur für die Adresse werden sie (auf ca. 10 m gerundet) einmalig "
+    + "an OpenStreetMap geschickt, sobald du online bist. Trainings in der Nähe (ca. 150 m) zählen als derselbe Ort. "
     + "Tippe einen Ort an, um ihm einen Namen zu geben.");
   const placeRow = (place) => h("button", {
     type: "button", class: "row place-row",
@@ -998,7 +990,9 @@ function buildFrequency(data, week) {
       if (name !== null) perform(() => Api.post("/api/places", { lat: place.lat, lon: place.lon, name }));
     },
   },
-    h("span", { class: "grow" }, place.name ?? "Unbenannter Ort"),
+    h("span", { class: "grow place-text" },
+      h("span", {}, place.name ?? place.address ?? "Adresse wird ermittelt …"),
+      place.name && place.address ? h("span", { class: "muted small block" }, place.address) : null),
     h("span", { class: "muted small" }, plural(place.sessions, "Training", "Trainings")));
 
   return h("section", { class: "frequency", "aria-label": "Trainingshäufigkeit" },
@@ -1019,9 +1013,52 @@ function buildFrequency(data, week) {
 function saveLocation(sessionId) {
   if (!Settings.get("locationOn") || !("geolocation" in navigator)) return;
   navigator.geolocation.getCurrentPosition(
-    (pos) => Api.post(`/api/sessions/${sessionId}/location`, { lat: pos.coords.latitude, lon: pos.coords.longitude }).catch(() => {}),
+    (pos) => Api.post(`/api/sessions/${sessionId}/location`, { lat: pos.coords.latitude, lon: pos.coords.longitude })
+      .then(() => Geocoder.fillMissing()).catch(() => {}),
     () => {},
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 });
+}
+
+/** Ermittelt zu gespeicherten Standorten die Adresse über OpenStreetMap (Nominatim). Das klappt nur online;
+ *  ohne Verbindung bleibt der Standort einfach ohne Adresse und wird später beim Öffnen der Startseite nachgeholt. */
+class Geocoder {
+  static busy = false;
+
+  /** Koordinaten -> "Name, Straße Nr., PLZ Ort"; null bei Netzfehler, "" wenn nichts gefunden wurde. */
+  static async lookup(lat, lon) {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=de&lat=${lat}&lon=${lon}`;
+    let data;
+    try {
+      const response = await fetch(url, { headers: { Accept: "application/json" } });
+      if (!response.ok) return null;
+      data = await response.json();
+    } catch { return null; }
+    const a = data?.address;
+    if (!a) return "";
+    const road = a.road || a.pedestrian || a.footway || a.path || "";
+    const street = [road, a.house_number].filter(Boolean).join(" ");
+    const city = [a.postcode, a.city || a.town || a.village || a.municipality || a.suburb].filter(Boolean).join(" ");
+    const place = data.name && data.name !== road ? data.name : "";
+    return [place, street, city].filter(Boolean).join(", ") || String(data.display_name || "").split(",").slice(0, 3).join(",").trim();
+  }
+
+  /** Holt fehlende Adressen nacheinander (Nominatim erlaubt höchstens eine Anfrage pro Sekunde). */
+  static async fillMissing() {
+    if (Geocoder.busy || !Settings.get("locationOn") || !navigator.onLine) return;
+    Geocoder.busy = true;
+    let changed = false;
+    try {
+      for (const item of await Api.get("/api/sessions/needing-address")) {
+        const address = await Geocoder.lookup(item.lat, item.lon);
+        if (address === null) break;                           // offline oder gesperrt: später erneut versuchen
+        await Api.post(`/api/sessions/${item.id}/address`, { address });
+        changed = true;
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+      }
+    } catch { /* später erneut versuchen */ }
+    Geocoder.busy = false;
+    if (changed && (location.hash || "#/") === "#/") route();
+  }
 }
 
 /** Startet nach einem gespeicherten Satz die Satzpause, wenn sie in den Einstellungen eingeschaltet ist.
@@ -2545,6 +2582,7 @@ async function route() {
     Timers.update();
     clockPill();
     document.getElementById("gear-btn")?.classList.toggle("due", backupDue());   // Punkt am Zahnrad: Sicherung fällig
+    if (id === renderId) Geocoder.fillMissing();                                 // fehlende Adressen im Hintergrund nachholen
 
     const hash = location.hash || "#/";
     for (const [pattern, view] of routes) {

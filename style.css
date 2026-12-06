@@ -640,9 +640,6 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .setting-extra[hidden] { display: none; }
 .sound-row { padding: 4px 2px; }
 
-/* ----- Statistik: Warmup-Umschalter ----- */
-.warmup-seg { margin-top: 2px; }
-.warmup-seg .seg { min-height: 34px; font-size: .9rem; }
 
 /* ----- Sätze antippen: Aktionen und Aufwärm-Markierung ----- */
 .set-row.tappable { cursor: pointer; }
