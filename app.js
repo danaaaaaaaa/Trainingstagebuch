@@ -1937,17 +1937,17 @@ async function buildExercisePage(session, exerciseId) {
   const dropRows = [];                                  // je Reduzierung { reps, weight, row }
   const dropList = h("div", { class: "drop-list" });
   const dropToggle = h("button", { type: "button", class: "btn quiet", onclick: () => addDrop() },
-    "Gewicht im Satz reduziert");
+    "Satz aufteilen");
 
   /** Fügt eine Zeile "Weitere Wdh. / Reduziert (kg)" hinzu. */
   function addDrop() {
     const reps = h("input", {
       type: "number", inputmode: "numeric", min: 1, max: 1000, step: 1, required: true,
-      "aria-label": "Weitere Wiederholungen mit reduziertem Gewicht", placeholder: "Wdh.",
+      "aria-label": "Weitere Wiederholungen im aufgeteilten Satz", placeholder: "Wdh.",
     });
     const weight = h("input", {
       type: "number", inputmode: "decimal", min: 0, max: 1000, step: "any",
-      "aria-label": "Reduziertes Gewicht in kg", placeholder: "kg",
+      "aria-label": "Gewicht des Teilsatzes in kg", placeholder: "kg",
     });
     const drop = { reps, weight };
     drop.row = h("div", { class: "drop-row" }, reps, weight,
@@ -1964,9 +1964,9 @@ async function buildExercisePage(session, exerciseId) {
     updateDropToggle();
   }
 
-  /** Nach der ersten Reduzierung heißt der Knopf "Weitere Reduzierung". */
+  /** Nach der ersten Reduzierung heißt der Knopf "Weiter aufteilen". */
   function updateDropToggle() {
-    dropToggle.textContent = dropRows.length ? "Weitere Reduzierung" : "Gewicht im Satz reduziert";
+    dropToggle.textContent = dropRows.length ? "Weiter aufteilen" : "Satz aufteilen";
   }
 
   /** Bei "Körpergewicht" wird aus dem Gewicht ein optionales Zusatzgewicht. */
