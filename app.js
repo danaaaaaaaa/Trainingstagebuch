@@ -1789,10 +1789,10 @@ function buildSessionPage(session) {
 
   return [
     live ? null : backLink("#/", "Kalender"),
+    buildWarmupSection(session, editable),                          // Aufwärmen steht oberhalb des Workout-Namens
     h("h1", {}, session.workout_name),
     live ? null : h("p", { class: "muted" },
       `Nachgetragen für ${formatDay(dayKey(new Date(session.started_at)))}, ${formatTime(session.started_at)} Uhr`),
-    buildWarmupSection(session, editable),
     session.exercises.length
       ? h("ol", { class: "exercise-list sheet" }, session.exercises.map((ex, index) => {
           const before = session.exercises[index - 1];
@@ -1875,11 +1875,19 @@ function buildWarmupSection(session, editable) {
     h("button", { type: "submit", class: "btn primary" }, "Hinzufügen"));
 
   if (!editable && !list) return null;
+  const toggle = h("button", { type: "button", class: "btn quiet", "aria-expanded": String(state.warmupOpen),
+    "aria-label": state.warmupOpen ? "Aufwärmen schließen" : "Aufwärmen hinzufügen",
+    onclick: () => {
+      state.warmupOpen = !state.warmupOpen;
+      add.hidden = !state.warmupOpen;
+      toggle.textContent = state.warmupOpen ? "−" : "+";            // + öffnet das Fenster, − schließt es wieder
+      toggle.setAttribute("aria-expanded", String(state.warmupOpen));
+      toggle.setAttribute("aria-label", state.warmupOpen ? "Aufwärmen schließen" : "Aufwärmen hinzufügen");
+    } }, state.warmupOpen ? "−" : "+");
   return h("section", { class: "warmup", "aria-label": "Aufwärmen" },
     h("div", { class: "warmup-head" },
       h("h2", {}, "Aufwärmen"),
-      editable ? h("button", { type: "button", class: "btn quiet", onclick: () => { state.warmupOpen = !state.warmupOpen; add.hidden = !state.warmupOpen; } },
-        "+ Aufwärmen") : null),
+      editable ? toggle : null),
     list, editable ? add : null);
 }
 
