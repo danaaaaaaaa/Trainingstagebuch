@@ -673,3 +673,5 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip-btn { min-height: 34px; padding: 4px 12px; font-size: .9rem; }
 .warmup-head .btn { min-width: 44px; font-size: 1.4rem; line-height: 1; }
+.add-row { display: flex; gap: 8px; justify-content: center; margin: 8px 0; }
+.add-row .btn { flex: 1 1 0; text-align: center; }

@@ -1820,12 +1820,13 @@ function buildSessionPage(session) {
         }))
       : h("p", { class: "empty" }, "Dieses Workout hat keine Übungen. Füge unten eine hinzu."),
     buildRest(session.rest, { compact: true }),
-    editable && session.exercises.length > 1
-      ? h("p", { class: "add-link" }, h("button", { type: "button", class: "btn quiet",
-          onclick: () => { state.editOrder = !state.editOrder; route(); } },
-          state.editOrder ? "Fertig mit Sortieren" : "Reihenfolge & Supersätze ändern"))
-      : null,
-    editable ? h("p", { class: "add-link" }, h("a", { class: "btn quiet", href: `#/add/${session.id}` }, "Übung hinzufügen")) : null,
+    editable ? h("div", { class: "add-row" },
+      session.exercises.length > 1
+        ? h("button", { type: "button", class: "btn quiet",
+            onclick: () => { state.editOrder = !state.editOrder; route(); } },
+            state.editOrder ? "Fertig" : "Umsortieren")
+        : null,
+      h("a", { class: "btn quiet", href: `#/add/${session.id}` }, "Übung hinzufügen")) : null,
     h("div", { class: "finish" },
       h("button", { type: "button", class: live ? "btn" : "btn primary", onclick: finish },
         live ? "Workout beenden" : "Fertig")),
