@@ -1043,7 +1043,11 @@ class SessionStore {
    *  Wiederholungen und Gewicht sind optional. Aufwärm-Übungen fließen nicht in die Statistik ein. */
   async addWarmup(sessionId, data) {
     this._find(sessionId);
-    const name = String(data?.name ?? "").trim();
+    let name = String(data?.name ?? "").replace(/\s+/g, " ").trim();
+    // Gleicher Name (Groß-/Kleinschreibung egal) = dieselbe Aufwärm-Übung: die bisherige Schreibweise übernehmen,
+    // damit Leistungen aus verschiedenen Workouts für die Statistik verknüpft bleiben.
+    const known = this.db.tables.warmups.find((w) => w.name.toLowerCase() === name.toLowerCase());
+    if (known) name = known.name;
     const optional = (value, ok) => value == null || ok(value);
     if (!name || name.length > 40
         || !optional(data.seconds, (v) => Number.isInteger(v) && v >= 1 && v <= 86400)
@@ -1063,6 +1067,27 @@ class SessionStore {
     rows.splice(index, 1);
     await this.db.persist();
     return null;
+  }
+
+  /** Auswertung der Aufwärm-Übungen im gewählten Zeitraum, nach Namen verknüpft (über alle Workouts hinweg):
+   *  Anzahl, Gesamtdauer, Gesamt-Wiederholungen, höchstes Gewicht und längste Dauer. Häufigste zuerst. */
+  warmupStats(month, last = false, days = null) {
+    if (month != null) SessionStore.checkMonth(month);
+    const ids = new Set(this._scopedSessions(this._setsBySession(), month, last, days).map((s) => s.id));
+    const rows = new Map();
+    for (const w of [...this.db.tables.warmups].sort((a, b) => timeOf(a.logged_at) - timeOf(b.logged_at))) {
+      if (!ids.has(w.session_id)) continue;
+      const key = w.name.toLowerCase();
+      const row = rows.get(key) || { name: w.name, count: 0, sessions: new Set(), seconds: 0, reps: 0, best_weight: null, longest: null, last_at: w.logged_at };
+      row.name = w.name; row.last_at = w.logged_at; row.count += 1; row.sessions.add(w.session_id);
+      row.seconds += w.seconds || 0;
+      row.reps += w.reps || 0;
+      if (w.weight != null) row.best_weight = Math.max(row.best_weight ?? 0, w.weight);
+      if (w.seconds != null) row.longest = Math.max(row.longest ?? 0, w.seconds);
+      rows.set(key, row);
+    }
+    return [...rows.values()].map((r) => ({ ...r, sessions: r.sessions.size }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "de"));
   }
 
   /** Bisher verwendete Namen von Aufwärm-Übungen, die zuletzt benutzten zuerst (für die Schnellauswahl). */
@@ -1821,6 +1846,7 @@ class LocalServer {
     ["POST",   /^\/api\/sessions\/(\d+)\/location$/,           (q, body, id) => sessionStore.setLocation(id, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/warmups$/,            (q, body, id) => sessionStore.addWarmup(id, body)],
     ["DELETE", /^\/api\/sessions\/(\d+)\/warmups\/(\d+)$/,     (q, body, id, wid) => sessionStore.deleteWarmup(id, wid)],
+    ["GET",    /^\/api\/sessions\/warmup-stats$/,            (q) => sessionStore.warmupStats(q.get("month"), q.get("last") === "1", SessionStore.daysOf(q))],
     ["GET",    /^\/api\/warmups\/names$/,                       () => sessionStore.warmupNames()],
     ["POST",   /^\/api\/sessions\/(\d+)\/address$/,            (q, body, id) => sessionStore.setAddress(id, body)],
     ["GET",    /^\/api\/sessions\/needing-address$/,           () => sessionStore.needingAddress()],

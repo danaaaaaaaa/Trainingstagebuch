@@ -328,7 +328,7 @@ async function renderHome() {
   const month = state.month.getMonth();
   const monthKey = `${year}-${pad(month + 1)}`;
 
-  const [sessions, stats, analysis, frequency, bodyWeight, weights, goals, exercises, week] = await Promise.all([
+  const [sessions, stats, analysis, frequency, bodyWeight, weights, goals, exercises, week, warmupStats] = await Promise.all([
     Api.get(`/api/sessions?month=${monthKey}`),
     Api.get(`/api/sessions/stats${scopeQuery()}`),
     Api.get(`/api/sessions/analysis${scopeQuery()}`),
@@ -338,6 +338,7 @@ async function renderHome() {
     Api.get("/api/goals"),
     Api.get("/api/exercises"),
     Api.get("/api/goals/week"),
+    Api.get(`/api/sessions/warmup-stats${scopeQuery()}`),
   ]);
   const byDay = groupBy(sessions, (s) => dayKey(new Date(s.started_at)));   // neueste zuerst
   const selected = state.selectedDay && byDay[state.selectedDay] ? state.selectedDay : null;
@@ -366,7 +367,7 @@ async function renderHome() {
     buildLegend(sessions),
     selected ? buildDayDetail(selected, details) : null,
     h("div", { class: "folds" },
-      fold("stats", "Statistik & Auswertung", buildStatsSections(stats, analysis, frequency, week)),
+      fold("stats", "Statistik & Auswertung", buildStatsSections(stats, analysis, frequency, week, warmupStats)),
       fold("goals", "Ziele", buildGoals(goals, exercises), { hint: goals.some((g) => !g.achieved_at) ? `${goals.filter((g) => !g.achieved_at).length} offen` : null }),
       fold("weights", "Gewichtsentwicklung", buildWeightProgress(weights), { hint: "pro Übung" }),
       fold("bodyweight", "Körpergewicht", buildBodyWeight(bodyWeight),
@@ -822,7 +823,7 @@ function buildDayDetail(key, sessions) {
 
 /** Statistik ganz unten: bewegtes Gewicht pro Workout (Wiederholungen × Gewicht). */
 /** Inhalt von "Statistik & Auswertung": oben der Zeitraum, darunter Untermenüs für die einzelnen Auswertungen. */
-function buildStatsSections(stats, analysis, frequency, week) {
+function buildStatsSections(stats, analysis, frequency, week, warmupStats) {
   const parts = buildAnalysis(analysis);                               // null, solange es keine Sätze gibt
   const restView = buildRest(analysis.rest, { heading: false });
   const weekHint = week.goal ? `${week.done} von ${week.goal}` : null;
@@ -831,9 +832,23 @@ function buildStatsSections(stats, analysis, frequency, week) {
     fold("stats-weight", "Bewegtes Gewicht", [buildStats(stats), parts?.chart]),
     parts ? fold("stats-muscles", "Muskelgruppen", parts.muscles) : null,
     parts ? fold("stats-exercises", "Übungen", parts.exercises) : null,
+    warmupStats.length ? fold("stats-warmup", "Aufwärmen", buildWarmupStats(warmupStats), { hint: plural(warmupStats.length, "Übung", "Übungen") }) : null,
     restView ? fold("stats-rest", "Pausenzeiten", restView, { hint: `Ø ${formatDuration(analysis.rest.average)}` }) : null,
     fold("stats-frequency", "Häufigkeit & Orte", buildFrequency(frequency, week), { hint: weekHint }),
   ];
+}
+
+/** Aufwärm-Übungen im Zeitraum: gleiche Namen sind über alle Workouts hinweg verknüpft. */
+function buildWarmupStats(rows) {
+  const details = (r) => [
+    plural(r.count, "Eintrag", "Einträge"),
+    r.seconds ? `gesamt ${formatDuration(r.seconds)} Min.` : null,
+    r.longest ? `längste ${formatDuration(r.longest)} Min.` : null,
+    r.reps ? `${r.reps} Wdh.` : null,
+    r.best_weight ? `max. ${numberFormat.format(r.best_weight)} kg` : null,
+  ].filter(Boolean).join(" · ");
+  return h("div", { class: "sheet" }, rows.map((r) => h("div", { class: "row" },
+    h("span", { class: "grow" }, h("strong", {}, r.name), h("span", { class: "muted small block" }, details(r))))));
 }
 
 /** Umschalter für den Zeitraum aller Auswertungen. */
@@ -1835,7 +1850,7 @@ function buildWarmupSection(session, editable) {
     : null;
 
   // Formular zum Hinzufügen (bleibt nach dem Speichern offen, damit man mehrere hintereinander eintragen kann)
-  const name = h("input", { type: "text", maxlength: 40, placeholder: "z. B. Rudern", "aria-label": "Name der Aufwärm-Übung", autocomplete: "off" });
+  const name = h("input", { type: "text", maxlength: 40, placeholder: "Eigener Name, z. B. Schulterkreisen", "aria-label": "Name der Aufwärm-Übung", autocomplete: "off" });
   const minutes = h("input", { type: "number", inputmode: "decimal", min: 0, step: "any", placeholder: "Min.", "aria-label": "Dauer in Minuten" });
   const reps = h("input", { type: "number", inputmode: "numeric", min: 1, step: 1, placeholder: "Wdh.", "aria-label": "Wiederholungen" });
   const weight = h("input", { type: "number", inputmode: "decimal", min: 0, step: "any", placeholder: "kg", "aria-label": "Gewicht in Kilogramm" });
