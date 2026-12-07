@@ -191,6 +191,7 @@ const state = {
   timerReturn: null,                              // Seite, von der der Timer geöffnet wurde
   timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
   timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40, name: "" }, { kind: "rest", seconds: 20, name: "" }] },   // Entwurf im Editor
+  warmupOpen: false,                              // Aufwärmen-Formular auf der Trainingsseite aufgeklappt?
   statsScope: "days",                             // Statistik: "last" = letztes Training, "days" = letzte 30 Tage, "all" = alles
 };
 
@@ -801,6 +802,9 @@ function buildDayDetail(key, sessions) {
           h("span", { class: "muted small" }, timeText)),
         h("p", { class: "muted small" }, `Bewegtes Gewicht: ${volumeFormat.format(session.total_volume)} kg`),
         session.address ? h("p", { class: "muted small" }, `📍 ${session.address}`) : null,
+        session.warmups?.length ? h("p", { class: "muted small" }, `Aufwärmen: ${session.warmups.map((w) =>
+          [w.name, w.seconds ? `${formatDuration(w.seconds)} Min.` : null, w.reps ? `${w.reps} Wdh.` : null,
+            w.weight ? `${numberFormat.format(w.weight)} kg` : null].filter(Boolean).join(" ")).join(", ")}`) : null,
         [...byExercise.values()].map(({ name, sets }) =>
           h("div", { class: "detail-ex" },
             h("strong", {}, name),
@@ -1773,6 +1777,7 @@ function buildSessionPage(session) {
     h("h1", {}, session.workout_name),
     live ? null : h("p", { class: "muted" },
       `Nachgetragen für ${formatDay(dayKey(new Date(session.started_at)))}, ${formatTime(session.started_at)} Uhr`),
+    buildWarmupSection(session, editable),
     session.exercises.length
       ? h("ol", { class: "exercise-list sheet" }, session.exercises.map((ex, index) => {
           const before = session.exercises[index - 1];
@@ -1810,6 +1815,57 @@ function buildSessionPage(session) {
       h("button", { type: "button", class: live ? "btn" : "btn primary", onclick: finish },
         live ? "Workout beenden" : "Fertig")),
   ];
+}
+
+/** Aufwärmen oberhalb der Übungen: beliebig viele Aufwärm-Übungen (Rudern, Laufen ...) mit optional
+ *  Dauer, Wiederholungen und Gewicht. Sie zählen nicht zur Statistik. */
+function buildWarmupSection(session, editable) {
+  const DEFAULT_NAMES = ["Rudern", "Laufen", "Radfahren", "Seilspringen", "Dehnen", "Armkreisen"];
+  const describe = (w) => [
+    w.seconds ? `${formatDuration(w.seconds)} Min.` : null,
+    w.reps && w.weight ? `${w.reps} × ${numberFormat.format(w.weight)} kg` : w.reps ? `${w.reps} Wdh.` : w.weight ? `${numberFormat.format(w.weight)} kg` : null,
+  ].filter(Boolean).join(" · ");
+
+  const list = session.warmups.length
+    ? h("div", { class: "sheet" }, session.warmups.map((w) =>
+        h("div", { class: "row" },
+          h("span", { class: "grow" }, h("strong", {}, w.name), describe(w) ? h("span", { class: "muted small block" }, describe(w)) : null),
+          editable ? h("button", { type: "button", class: "icon-x", "aria-label": `${w.name} entfernen`,
+            onclick: () => perform(() => Api.delete(`/api/sessions/${session.id}/warmups/${w.id}`)) }, "✕") : null)))
+    : null;
+
+  // Formular zum Hinzufügen (bleibt nach dem Speichern offen, damit man mehrere hintereinander eintragen kann)
+  const name = h("input", { type: "text", maxlength: 40, placeholder: "z. B. Rudern", "aria-label": "Name der Aufwärm-Übung", autocomplete: "off" });
+  const minutes = h("input", { type: "number", inputmode: "decimal", min: 0, step: "any", placeholder: "Min.", "aria-label": "Dauer in Minuten" });
+  const reps = h("input", { type: "number", inputmode: "numeric", min: 1, step: 1, placeholder: "Wdh.", "aria-label": "Wiederholungen" });
+  const weight = h("input", { type: "number", inputmode: "decimal", min: 0, step: "any", placeholder: "kg", "aria-label": "Gewicht in Kilogramm" });
+  const chips = h("div", { class: "chip-row", "aria-label": "Vorschläge" });
+  const chip = (text) => h("button", { type: "button", class: "btn quiet chip-btn", onclick: () => { name.value = text; name.focus(); } }, text);
+  const fillChips = (used) => chips.replaceChildren(...[...new Set([...used, ...DEFAULT_NAMES])].slice(0, 12).map(chip));
+  fillChips(DEFAULT_NAMES);
+  Api.get("/api/warmups/names").then(fillChips).catch(() => {});
+
+  const add = h("form", { class: "warmup-form", hidden: !state.warmupOpen, onsubmit: (event) => {
+    event.preventDefault();
+    const body = { name: name.value.trim() };
+    if (Number(minutes.value) > 0) body.seconds = Math.max(1, Math.round(Number(minutes.value) * 60));
+    if (Number(reps.value) > 0) body.reps = Math.floor(Number(reps.value));
+    if (Number(weight.value) > 0) body.weight = Number(weight.value);
+    if (!body.name) { name.focus(); return; }
+    perform(() => Api.post(`/api/sessions/${session.id}/warmups`, body));
+  } },
+    chips, name,
+    h("div", { class: "warmup-fields" }, minutes, reps, weight),
+    h("p", { class: "muted small" }, "Dauer, Wiederholungen und Gewicht sind optional."),
+    h("button", { type: "submit", class: "btn primary" }, "Hinzufügen"));
+
+  if (!editable && !list) return null;
+  return h("section", { class: "warmup", "aria-label": "Aufwärmen" },
+    h("div", { class: "warmup-head" },
+      h("h2", {}, "Aufwärmen"),
+      editable ? h("button", { type: "button", class: "btn quiet", onclick: () => { state.warmupOpen = !state.warmupOpen; add.hidden = !state.warmupOpen; } },
+        "+ Aufwärmen") : null),
+    list, editable ? add : null);
 }
 
 /* ----- Eine Übung: Sätze eintragen und Verlauf ansehen ----- */

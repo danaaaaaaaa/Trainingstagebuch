@@ -660,3 +660,15 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 2px 0; }
 .step-row .wheel { width: 96px; }
 .field > .wheel { width: 140px; }
+
+/* ----- Aufwärmen (oberhalb der Übungen) ----- */
+.warmup { margin: 0 0 14px; }
+.warmup-head { display: flex; align-items: center; justify-content: space-between; }
+.warmup-head h2 { margin: 0; }
+.warmup-form { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.warmup-form[hidden] { display: none; }
+.warmup-form input[type="text"] { width: 100%; }
+.warmup-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.warmup-fields input { width: 100%; min-width: 0; text-align: center; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn { min-height: 34px; padding: 4px 12px; font-size: .9rem; }

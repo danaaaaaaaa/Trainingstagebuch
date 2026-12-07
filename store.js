@@ -158,7 +158,7 @@ class Images {
 
 class Database {
   static NAME = "trainingstagebuch";
-  static TABLES = ["workouts", "exercises", "workout_exercises", "sessions", "session_exercises", "set_entries", "body_weights", "custom_muscles", "places", "timers", "goals"];
+  static TABLES = ["workouts", "exercises", "workout_exercises", "sessions", "session_exercises", "set_entries", "body_weights", "custom_muscles", "places", "timers", "goals", "warmups"];
 
   constructor() {
     this.tables = Database.emptyTables();
@@ -1033,7 +1033,45 @@ class SessionStore {
       .filter((e) => e.session_id === session.id)
       .sort((a, b) => timeOf(a.logged_at) - timeOf(b.logged_at) || a.id - b.id)
       .map((e) => this._setView(e));
-    return { ...this._summary(session), exercises, sets, rest: this._restStats([session]) };
+    const warmups = t.warmups.filter((w) => w.session_id === session.id)
+      .sort((a, b) => timeOf(a.logged_at) - timeOf(b.logged_at) || a.id - b.id)
+      .map(({ id, name, seconds, reps, weight }) => ({ id, name, seconds: seconds ?? null, reps: reps ?? null, weight: weight ?? null }));
+    return { ...this._summary(session), exercises, sets, warmups, rest: this._restStats([session]) };
+  }
+
+  /** Fügt eine Aufwärm-Übung hinzu (z. B. Rudern). Nur der Name ist Pflicht; Dauer (Sekunden),
+   *  Wiederholungen und Gewicht sind optional. Aufwärm-Übungen fließen nicht in die Statistik ein. */
+  async addWarmup(sessionId, data) {
+    this._find(sessionId);
+    const name = String(data?.name ?? "").trim();
+    const optional = (value, ok) => value == null || ok(value);
+    if (!name || name.length > 40
+        || !optional(data.seconds, (v) => Number.isInteger(v) && v >= 1 && v <= 86400)
+        || !optional(data.reps, (v) => Number.isInteger(v) && v >= 1 && v <= 1000)
+        || !optional(data.weight, (v) => typeof v === "number" && v > 0 && v <= 1000)) throw invalid();
+    const row = { id: this.db.nextId("warmups"), session_id: sessionId, name, logged_at: nowIso() };
+    for (const key of ["seconds", "reps", "weight"]) if (data[key] != null) row[key] = data[key];
+    this.db.tables.warmups.push(row);
+    await this.db.persist();
+    return null;
+  }
+
+  async deleteWarmup(sessionId, warmupId) {
+    const rows = this.db.tables.warmups;
+    const index = rows.findIndex((w) => w.id === warmupId && w.session_id === sessionId);
+    if (index < 0) throw notFound("Aufwärm-Übung nicht gefunden.");
+    rows.splice(index, 1);
+    await this.db.persist();
+    return null;
+  }
+
+  /** Bisher verwendete Namen von Aufwärm-Übungen, die zuletzt benutzten zuerst (für die Schnellauswahl). */
+  warmupNames() {
+    const names = [];
+    for (const w of [...this.db.tables.warmups].sort((a, b) => timeOf(b.logged_at) - timeOf(a.logged_at))) {
+      if (!names.includes(w.name)) names.push(w.name);
+    }
+    return names.slice(0, 12);
   }
 
   /** Der Abfrage-Parameter "days" (z. B. 30) als Zahl, sonst null. */
@@ -1546,6 +1584,7 @@ class SessionStore {
     t.sessions = t.sessions.filter((s) => s.id !== sessionId);
     t.session_exercises = t.session_exercises.filter((se) => se.session_id !== sessionId);
     t.set_entries = t.set_entries.filter((e) => e.session_id !== sessionId);
+    t.warmups = t.warmups.filter((w) => w.session_id !== sessionId);
   }
 }
 
@@ -1653,6 +1692,10 @@ class Backup {
         && r.steps.every((x) => x && ["work", "rest"].includes(x.kind) && isInt(x.seconds) && x.seconds >= 1 && x.seconds <= 3600
           && (x.name == null || (typeof x.name === "string" && x.name.length <= 30)))
         && isInt(r.repeats) && r.repeats >= 1 && r.repeats <= 99,
+      warmups: (r) => isInt(r.session_id) && isText(r.name, 40) && r.name.trim().length > 0 && isTime(r.logged_at)
+        && (r.seconds == null || (isInt(r.seconds) && r.seconds >= 1 && r.seconds <= 86400))
+        && (r.reps == null || (isInt(r.reps) && r.reps >= 1 && r.reps <= 1000))
+        && (r.weight == null || (typeof r.weight === "number" && r.weight > 0 && r.weight <= 1000)),
       places: (r) => isText(r.name, 40) && typeof r.lat === "number" && typeof r.lon === "number",
       custom_muscles: (r) => isText(r.name, 30) && r.name.trim().length > 0,
       workout_exercises: (r) => isInt(r.workout_id) && isInt(r.exercise_id) && isInt(r.position),
@@ -1671,7 +1714,7 @@ class Backup {
     const tables = { counters: {} };
     for (const name of Database.TABLES) {
       // Sicherungen aus der Zeit vor dem Körpergewicht haben diese Tabelle noch nicht
-      const rows = data.tables[name] ?? (["body_weights", "custom_muscles", "places", "timers", "goals"].includes(name) ? [] : undefined);
+      const rows = data.tables[name] ?? (["body_weights", "custom_muscles", "places", "timers", "goals", "warmups"].includes(name) ? [] : undefined);
       if (!Array.isArray(rows)) fail();
       const ids = new Set();
       tables[name] = rows.map((row) => {
@@ -1699,6 +1742,7 @@ class Backup {
       ["sessions", "workout_id", "workouts"],
       ["session_exercises", "session_id", "sessions"], ["session_exercises", "exercise_id", "exercises"],
       ["set_entries", "session_id", "sessions"], ["set_entries", "exercise_id", "exercises"],
+      ["warmups", "session_id", "sessions"],
     ];
     for (const [table, field, target] of refs) {
       if (!tables[table].every((row) => has(target, row[field]))) fail();
@@ -1775,6 +1819,9 @@ class LocalServer {
     ["GET",    /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.get(id)],
     ["DELETE", /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.delete(id)],
     ["POST",   /^\/api\/sessions\/(\d+)\/location$/,           (q, body, id) => sessionStore.setLocation(id, body)],
+    ["POST",   /^\/api\/sessions\/(\d+)\/warmups$/,            (q, body, id) => sessionStore.addWarmup(id, body)],
+    ["DELETE", /^\/api\/sessions\/(\d+)\/warmups\/(\d+)$/,     (q, body, id, wid) => sessionStore.deleteWarmup(id, wid)],
+    ["GET",    /^\/api\/warmups\/names$/,                       () => sessionStore.warmupNames()],
     ["POST",   /^\/api\/sessions\/(\d+)\/address$/,            (q, body, id) => sessionStore.setAddress(id, body)],
     ["GET",    /^\/api\/sessions\/needing-address$/,           () => sessionStore.needingAddress()],
     ["POST",   /^\/api\/sessions\/(\d+)\/finish$/,               (q, body, id) => sessionStore.finish(id)],
