@@ -76,11 +76,11 @@ function formatClock(ms, withHours) {
     : `${pad(Math.floor(total / 60))}:${pad(seconds)}`;
 }
 
-/** Gewicht eines Satzes: "60 kg", "Körpergewicht (82 kg)" oder "Körpergewicht (82 kg) + 5 kg".
+/** Gewicht eines Satzes: "60 kg", "KG (82 kg)" oder "KG (82 kg) + 5 kg" (KG = Körpergewicht, gekürzt wegen Platz).
  *  Das Körpergewicht steht dabei, wenn zu dem Zeitpunkt schon eins eingetragen war (set.body_kg). */
 function formatLoad(set) {
   if (!set.bodyweight) return `${numberFormat.format(set.weight)} kg`;
-  const body = set.body_kg ? `Körpergewicht (${numberFormat.format(set.body_kg)} kg)` : "Körpergewicht";
+  const body = set.body_kg ? `KG (${numberFormat.format(set.body_kg)} kg)` : "KG";
   return set.weight > 0 ? `${body} + ${numberFormat.format(set.weight)} kg` : body;
 }
 
@@ -2182,7 +2182,7 @@ function buildHistory(history, session, form) {
     const take = (part) => { form.applySet(set, part); actions.hidden = true; openActions = null; };
     const button = (label, part) => h("button", { type: "button", class: "btn", onclick: () => take(part) }, label);
     const weightText = set.bodyweight
-      ? (set.weight > 0 ? `+${numberFormat.format(set.weight)} kg` : "Körpergewicht")
+      ? (set.weight > 0 ? `+${numberFormat.format(set.weight)} kg` : "KG")
       : `${numberFormat.format(set.weight)} kg`;
     const actions = h("div", { class: "set-actions", hidden: true },
       h("span", { class: "muted small" }, "Übernehmen:"),
