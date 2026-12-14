@@ -1783,6 +1783,7 @@ function buildSessionPage(session) {
     if (!confirm(message)) return;
     perform(async () => {
       await Api.post(`/api/sessions/${session.id}/finish`);
+      DiaryLink.flush();                                   // Training ins Tagebuch melden (im Hintergrund)
       location.hash = "#/";
     });
   };
@@ -2598,6 +2599,36 @@ function buildSoundRow() {
     h("button", { type: "button", class: "btn quiet", onclick: () => { beeper.unlock(); setTimeout(() => beeper.play(880, 300), 120); } }, "Testton"));
 }
 
+/** Verbindung zum Tagebuch: Adresse und Code des Briefkastens (dieselben wie in der Tagebuch-App unter "Mehr"). */
+function buildDiarySection() {
+  const cfg = DiaryLink.config();
+  const url = h("input", { type: "text", placeholder: "Datenbank-Adresse (https://…firebasedatabase.app)", value: cfg?.url ?? "",
+    autocomplete: "off", autocapitalize: "none", spellcheck: "false", "aria-label": "Datenbank-Adresse" });
+  const secret = h("input", { type: "text", placeholder: "Geheimer Code (wie im Tagebuch)", value: cfg?.secret ?? "",
+    autocomplete: "off", autocapitalize: "none", spellcheck: "false", "aria-label": "Geheimer Code" });
+  const status = h("p", { class: "muted small" }, cfg
+    ? "Verbunden: Beendete Trainings erscheinen im Tagebuch als Ereignis, z. B. „Training 18:30 Uhr: Ganzkörpertraining“."
+    : "Nicht verbunden. Adresse und Code aus dem Tagebuch (Mehr → Briefkasten) eintragen.");
+
+  return h("section", { class: "data" },
+    h("p", { class: "muted small" }, "Übertragen werden nur Name und Beginn des Trainings, keine Übungen, Sätze oder Gewichte."),
+    url, secret, status,
+    h("div", { class: "home-actions" },
+      h("button", { type: "button", class: "btn primary", onclick: () => perform(async () => {
+        DiaryLink.save(url.value, secret.value);
+        toast("Verbindung gespeichert.");
+      }) }, "Speichern"),
+      h("button", { type: "button", class: "btn quiet", disabled: !cfg, onclick: async () => {
+        if (!confirm("Alle Trainings, die noch nicht im Tagebuch sind, jetzt übertragen?")) return;
+        const result = await DiaryLink.flush(true);
+        toast(result.failed ? `Übertragung gestoppt: ${result.error}` : `${result.sent} ${result.sent === 1 ? "Training" : "Trainings"} übertragen.`);
+      } }, "Bisherige übertragen"),
+      h("button", { type: "button", class: "btn quiet", disabled: !cfg, onclick: () => perform(async () => {
+        DiaryLink.clear();
+        toast("Verbindung getrennt.");
+      }) }, "Trennen")));
+}
+
 async function renderSettings() {
   const restWheel = new Wheel(Wheel.durations(900), Settings.get("restSeconds"),
     (value) => Settings.set("restSeconds", value), { format: formatDuration, label: "Dauer der Satzpause" });
@@ -2622,6 +2653,9 @@ async function renderSettings() {
 
     h("h2", {}, "Lautstärke"),
     buildSoundRow(),
+
+    h("h2", {}, "Tagebuch"),
+    buildDiarySection(),
 
     h("h2", {}, "Sicherung"),
     buildDataSection(),
@@ -2694,6 +2728,10 @@ document.addEventListener("beforeinput", (event) => {
 });
 setInterval(() => Timers.update(), 1000);
 route();
+
+// Noch nicht gemeldete Trainings ans Tagebuch senden (beim Start und sobald wieder Internet da ist)
+DiaryLink.flush();
+window.addEventListener("online", () => DiaryLink.flush());
 
 // Service Worker: speichert die App-Dateien, damit sie auch ohne Internet startet
 if ("serviceWorker" in navigator) {
