@@ -1833,7 +1833,7 @@ class DiaryLink {
       && /^[A-Za-z0-9_-]{24,}$/.test(c.secret || "");
   }
 
-  /** Verbindung speichern. Nur Trainings ab jetzt werden automatisch gemeldet (ältere auf Wunsch, siehe flush). */
+  /** Verbindung speichern. Die Oberfläche überträgt danach einmalig alle bisherigen Trainings (flush(true)); später automatisch nur neue. */
   static save(url, secret) {
     const cfg = { url: String(url || "").trim().replace(/\/+$/, ""), secret: String(secret || "").trim(), since: nowIso() };
     if (!DiaryLink.isValid(cfg)) throw new AppError("Adresse oder Code sind ungültig (Code: mindestens 24 Zeichen).", 422);
