@@ -2607,7 +2607,7 @@ function buildDiarySection() {
   const secret = h("input", { type: "text", placeholder: "Geheimer Code (wie im Tagebuch)", value: cfg?.secret ?? "",
     autocomplete: "off", autocapitalize: "none", spellcheck: "false", "aria-label": "Geheimer Code" });
   const status = h("p", { class: "muted small" }, cfg
-    ? "Verbunden: Beendete Trainings erscheinen im Tagebuch als Ereignis, z. B. „Training 18:30 Uhr: Ganzkörpertraining“."
+    ? "Verbunden: Beim Verbinden werden alle bisherigen Trainings einmal übernommen, danach erscheinen beendete Trainings im Tagebuch als Ereignis, z. B. „Training 18:30 Uhr: Ganzkörpertraining“."
     : "Nicht verbunden. Adresse und Code aus dem Tagebuch (Mehr → Briefkasten) eintragen.");
 
   return h("section", { class: "data" },
@@ -2616,7 +2616,11 @@ function buildDiarySection() {
     h("div", { class: "home-actions" },
       h("button", { type: "button", class: "btn primary", onclick: () => perform(async () => {
         DiaryLink.save(url.value, secret.value);
-        toast("Verbindung gespeichert.");
+        // Beim Verbinden einmalig auch alle bisherigen Trainings ins Tagebuch übernehmen (bereits gesendete werden übersprungen)
+        const result = await DiaryLink.flush(true);
+        toast(result.failed
+          ? `Verbunden, aber Übertragung gestoppt: ${result.error}. „Bisherige übertragen“ versucht es erneut.`
+          : `Verbunden. ${result.sent} ${result.sent === 1 ? "bisheriges Training" : "bisherige Trainings"} ins Tagebuch übertragen.`);
       }) }, "Speichern"),
       h("button", { type: "button", class: "btn quiet", disabled: !cfg, onclick: async () => {
         if (!confirm("Alle Trainings, die noch nicht im Tagebuch sind, jetzt übertragen?")) return;
