@@ -688,9 +688,4 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
   background: var(--danger); color: #fff; font-weight: 700; font-size: 1rem; visibility: hidden; }
 .swipe-wrap.swiped .swipe-delete { visibility: visible; }
 
-/* ----- Einstellungen: dezentes Auf-/Zuklappmenü (Auto-Export) ----- */
-.quiet-fold { margin-top: 28px; }
-.quiet-fold > summary { cursor: pointer; padding: 8px 2px; font-size: .9rem; color: var(--muted); list-style: none; }
-.quiet-fold > summary::-webkit-details-marker { display: none; }
-.quiet-fold > summary::after { content: " ▾"; }
-.quiet-fold[open] > summary::after { content: " ▴"; }
+.settings-fold { margin-top: 24px; }

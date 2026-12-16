@@ -2687,7 +2687,7 @@ function buildDiarySection() {
     autocomplete: "off", autocapitalize: "none", spellcheck: "false", "aria-label": "Geheimer Code" });
   const status = h("p", { class: "muted small" }, cfg
     ? "Verbunden: Beim Verbinden werden alle bisherigen Trainings einmal übernommen, danach erscheinen beendete Trainings im Tagebuch als Ereignis, z. B. „Training 18:30 Uhr: Ganzkörpertraining“."
-    : "Nicht verbunden. Adresse und Code aus dem Tagebuch (Mehr → Briefkasten) eintragen.");
+    : "Nicht verbunden. Adresse und Code eintragen (Mehr → Briefkasten).");
 
   return h("section", { class: "data" },
     h("p", { class: "muted small" }, "Übertragen werden nur Name und Beginn des Trainings, keine Übungen, Sätze oder Gewichte."),
@@ -2740,10 +2740,8 @@ async function renderSettings() {
     h("h2", {}, "Sicherung"),
     buildDataSection(),
 
-    // Ganz unten und dezent: Auto-Export ins Tagebuch (zugeklappt)
-    h("details", { class: "quiet-fold" },
-      h("summary", {}, "Auto-Export"),
-      buildDiarySection()),
+    // Ganz unten: Auto-Export ins Tagebuch (zugeklappt, im gleichen Rahmen wie die Auswahlfelder der Startseite)
+    h("div", { class: "folds settings-fold" }, fold("diary-export", "Auto-Export", buildDiarySection())),
   ];
 }
 
