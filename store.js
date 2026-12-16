@@ -1390,21 +1390,20 @@ class SessionStore {
     return this._full(session);
   }
 
-  /** Beendete Trainings mit mindestens einem Arbeitssatz, die noch nicht ins Tagebuch übertragen wurden
-   *  (ältere zuerst). since: nur Trainings, die ab diesem Zeitpunkt begonnen wurden (ISO-Text), sonst alle. */
-  diaryPending(since = null) {
-    const worked = new Set(this.db.tables.set_entries.filter((e) => !e.warmup).map((e) => e.session_id));
-    return this.db.tables.sessions
-      .filter((s) => s.ended_at != null && !s.diary_sent && worked.has(s.id) && (!since || timeOf(s.started_at) >= timeOf(since)))
-      .sort((a, b) => timeOf(a.started_at) - timeOf(b.started_at))
-      .map((s) => ({ id: s.id, name: this.db.tables.workouts.find((w) => w.id === s.workout_id).name, started_at: s.started_at }));
-  }
-
-  /** Merkt, dass ein Training im Tagebuch angekommen ist. */
-  async markDiarySent(id) {
-    const session = this._find(id);
-    session.diary_sent = true;
+  /** Weist ein beendetes Training nachträglich einem anderen Workout zu (z. B. "Ganzkörper" gestartet, nach dem
+   *  Oberkörper-Teil aufgehört -> "Oberkörper"). Name und Farbe richten sich danach. Die Sätze bleiben unverändert;
+   *  Übungen des alten Workouts, bei denen nichts eingetragen wurde, entfallen aus dem Training. */
+  async reassign(sessionId, data) {
+    const session = this._find(sessionId);
+    if (session.ended_at == null) throw invalid();                  // laufende Trainings bleiben, wie sie sind
+    const workout = this.db.tables.workouts.find((w) => w.id === data?.workout_id);
+    if (!workout) throw notFound("Workout nicht gefunden.");
+    const t = this.db.tables;
+    const done = new Set(t.set_entries.filter((e) => e.session_id === sessionId).map((e) => e.exercise_id));
+    t.session_exercises = t.session_exercises.filter((se) => se.session_id !== sessionId || done.has(se.exercise_id));
+    session.workout_id = workout.id;
     await this.db.persist();
+    return this._full(session);
   }
 
   /** Löscht ein Training samt aller Sätze. */
@@ -1808,74 +1807,6 @@ class Backup {
    Oberfläche unverändert und übersichtlich.
    --------------------------------------------------------------------- */
 
-/* ---------------------------------------------------------------------
-   Verbindung zum Tagebuch (optional)
-   Meldet jedes beendete Training als Ereignis an den "Briefkasten" des Tagebuchs
-   (Firebase). Übertragen wird nur: Trainingsname und Beginn (Datum, Uhrzeit) –
-   keine Übungen, Sätze oder Gewichte. Das Tagebuch holt den Eintrag ab und löscht
-   ihn danach aus dem Briefkasten.
-   --------------------------------------------------------------------- */
-
-class DiaryLink {
-  static KEY = "diaryLink";
-
-  /** Gespeicherte Verbindung { url, secret, since } oder null */
-  static config() {
-    try {
-      const c = JSON.parse(localStorage.getItem(DiaryLink.KEY) || "null");
-      return c && DiaryLink.isValid(c) ? c : null;
-    } catch { return null; }
-  }
-
-  /** Adresse (https, firebaseio.com oder firebasedatabase.app) und Code (mind. 24 Zeichen) prüfen. */
-  static isValid(c) {
-    return /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(firebaseio\.com|firebasedatabase\.app)$/.test(c.url || "")
-      && /^[A-Za-z0-9_-]{24,}$/.test(c.secret || "");
-  }
-
-  /** Verbindung speichern. Die Oberfläche überträgt danach einmalig alle bisherigen Trainings (flush(true)); später automatisch nur neue. */
-  static save(url, secret) {
-    const cfg = { url: String(url || "").trim().replace(/\/+$/, ""), secret: String(secret || "").trim(), since: nowIso() };
-    if (!DiaryLink.isValid(cfg)) throw new AppError("Adresse oder Code sind ungültig (Code: mindestens 24 Zeichen).", 422);
-    localStorage.setItem(DiaryLink.KEY, JSON.stringify(cfg));
-    return cfg;
-  }
-
-  static clear() { localStorage.removeItem(DiaryLink.KEY); }
-
-  /** Text des Tagebuch-Ereignisses, z. B. "Training 18:30 Uhr: Ganzkörpertraining". */
-  static text(item) {
-    return `Training ${item.started_at.slice(11, 16)} Uhr: ${item.name}`.slice(0, 500);
-  }
-
-  /** Ein Training ins Tagebuch legen. Die feste Kennung ("tt" + Nummer) macht Wiederholungen unschädlich. */
-  static async send(cfg, item) {
-    const response = await fetch(`${cfg.url}/inbox/${cfg.secret}/tt${item.id}.json`, {
-      method: "PUT",
-      body: JSON.stringify({ a: "ereignis", t: DiaryLink.text(item), ts: timeOf(item.started_at) }),
-    });
-    if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "Zugriff verweigert (Code oder Regeln prüfen)" : `Fehler ${response.status}`);
-    await sessionStore.markDiarySent(item.id);
-  }
-
-  /** Alle noch nicht gemeldeten Trainings senden (all = true: auch ältere vor der Einrichtung).
-   *  Gibt { sent, failed, error } zurück; scheitert eines (z. B. kein Internet), bleibt es für später vorgemerkt. */
-  static async flush(all = false) {
-    const cfg = DiaryLink.config();
-    if (!cfg || DiaryLink.busy) return { sent: 0, failed: 0, error: null };
-    DiaryLink.busy = true;
-    const result = { sent: 0, failed: 0, error: null };
-    try {
-      await ready;
-      for (const item of sessionStore.diaryPending(all ? null : cfg.since)) {
-        try { await DiaryLink.send(cfg, item); result.sent += 1; }
-        catch (error) { result.failed += 1; result.error = error.message; break; }
-      }
-    } finally { DiaryLink.busy = false; }
-    return result;
-  }
-}
-
 const db = new Database();
 const muscleCatalog = new MuscleCatalog(db);
 const library = new ExerciseLibrary(db, muscleCatalog);
@@ -1929,6 +1860,7 @@ class LocalServer {
     ["GET",    /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.get(id)],
     ["DELETE", /^\/api\/sessions\/(\d+)$/,                       (q, body, id) => sessionStore.delete(id)],
     ["POST",   /^\/api\/sessions\/(\d+)\/location$/,           (q, body, id) => sessionStore.setLocation(id, body)],
+    ["POST",   /^\/api\/sessions\/(\d+)\/workout$/,             (q, body, id) => sessionStore.reassign(id, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/warmups$/,            (q, body, id) => sessionStore.addWarmup(id, body)],
     ["DELETE", /^\/api\/sessions\/(\d+)\/warmups\/(\d+)$/,     (q, body, id, wid) => sessionStore.deleteWarmup(id, wid)],
     ["GET",    /^\/api\/sessions\/warmup-stats$/,            (q) => sessionStore.warmupStats(q.get("month"), q.get("last") === "1", SessionStore.daysOf(q))],

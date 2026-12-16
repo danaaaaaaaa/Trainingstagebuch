@@ -675,3 +675,7 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .warmup-head .btn { min-width: 44px; font-size: 1.4rem; line-height: 1; }
 .add-row { display: flex; gap: 8px; justify-content: center; margin: 8px 0; }
 .add-row .btn { flex: 1 1 0; text-align: center; }
+
+/* ----- Training nachträglich einem anderen Workout zuweisen ----- */
+.reassign { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+.reassign select { flex: 1 1 auto; min-width: 0; min-height: 40px; }
