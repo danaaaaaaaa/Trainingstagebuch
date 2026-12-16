@@ -1749,6 +1749,53 @@ async function renderLoggedSession(sessionId) {
   return buildSessionPage(session, workouts);
 }
 
+/** Zeile, die sich von rechts nach links wischen lässt und dahinter einen "Löschen"-Knopf zeigt.
+ *  Ein Tipp auf die Zeile funktioniert weiter normal; nach dem Wischen bleibt sie offen, bis man zurückwischt. */
+function buildSwipeRow(content, onDelete) {
+  const WIDTH = 96;                                          // Breite des Löschen-Knopfs in Pixeln
+  const button = h("button", { type: "button", class: "swipe-delete", tabindex: -1, onclick: onDelete }, "Löschen");
+  const wrap = h("div", { class: "swipe-wrap" }, button, content);
+  let startX = 0, startY = 0, base = 0, offset = 0, dragging = false, horizontal = null;
+
+  const show = (x, animate) => {
+    offset = Math.max(-WIDTH, Math.min(0, x));
+    content.classList.toggle("animate", animate);
+    content.style.transform = offset ? `translateX(${offset}px)` : "";
+    wrap.classList.toggle("swiped", offset < 0);
+    button.tabIndex = offset < 0 ? 0 : -1;
+  };
+
+  content.addEventListener("dragstart", (event) => event.preventDefault());   // Links nicht als Datei "ziehen"
+  content.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    dragging = true; horizontal = null;
+    startX = event.clientX; startY = event.clientY; base = offset;
+  });
+  content.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - startX, dy = event.clientY - startY;
+    if (horizontal === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) horizontal = Math.abs(dx) > Math.abs(dy);
+    if (horizontal === false) { dragging = false; return; }   // senkrecht: normales Scrollen
+    if (horizontal) {
+      try { content.setPointerCapture(event.pointerId); } catch { /* ignorieren */ }
+      show(base + dx, false);
+    }
+  });
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    if (horizontal) show(offset < -WIDTH / 2 ? -WIDTH : 0, true);   // einrasten: offen oder zu
+  };
+  content.addEventListener("pointerup", end);
+  content.addEventListener("pointercancel", end);
+  // Nach einem Wisch soll der Link darunter nicht ausgelöst werden; ein Tipp auf die offene Zeile schließt sie
+  content.addEventListener("click", (event) => {
+    if (horizontal || offset < 0) { event.preventDefault(); event.stopPropagation(); if (!horizontal) show(0, true); }
+    horizontal = null;
+  }, true);
+  return wrap;
+}
+
 /** Auswahl "Anderem Workout zuweisen" für beendete Trainings: benennt das Training um und färbt es neu. */
 function buildReassign(session, workouts) {
   const select = h("select", { "aria-label": "Workout zuweisen" },
@@ -1793,6 +1840,19 @@ function buildSessionPage(session, workouts = []) {
     labels.push(inSuperset ? `${number}${String.fromCharCode(97 + letter)}` : String(number));
   });
 
+  /** Entfernt eine Übung aus diesem Training (nach Wischen); eingetragene Sätze gehen dabei verloren. */
+  const removeExercise = (ex) => {
+    const count = counts[ex.id] || 0;
+    const message = count
+      ? `„${ex.name}“ mit ${plural(count, "eingetragenem Satz", "eingetragenen Sätzen")} aus diesem Training löschen?`
+      : `„${ex.name}“ aus diesem Training entfernen?`;
+    if (!confirm(message)) { route(); return; }
+    perform(async () => {
+      const updated = await Api.delete(`/api/sessions/${session.id}/exercises/${ex.id}`);
+      if (live) state.session = updated;
+    });
+  };
+
   const finish = () => {
     const message = session.sets.length
       ? (live ? "Workout jetzt beenden?" : "Fertig mit dem Nachtragen?")
@@ -1817,15 +1877,16 @@ function buildSessionPage(session, workouts = []) {
           const after = session.exercises[index + 1];
           const joinedBefore = Boolean(before) && ex.superset != null && before.superset === ex.superset;
           const joinedAfter = Boolean(after) && ex.superset != null && after.superset === ex.superset;
-          return h("li", { class: "exercise-entry" + (ex.superset != null ? " superset" : "") + (joinedBefore ? " cont" : "") },
-            h("div", { class: "exercise-item" },
+          const item = h("div", { class: "exercise-item" },
               h("a", { class: "exercise-row", href: exerciseHref(session, ex.id) },
                 h("span", { class: "no" }, labels[index]),
                 h("span", { class: "name" }, ex.name),
                 counts[ex.id]
                   ? h("span", { class: "chip" }, plural(counts[ex.id], "Satz", "Sätze"))
                   : h("span", { class: "chev" }, "›")),
-              editable ? h("a", { class: "swap-link", href: `#/swap/${session.id}/${ex.id}`, "aria-label": `${ex.name} tauschen` }, "Tauschen") : null),
+              editable ? h("a", { class: "swap-link", href: `#/swap/${session.id}/${ex.id}`, "aria-label": `${ex.name} tauschen` }, "Tauschen") : null);
+          return h("li", { class: "exercise-entry" + (ex.superset != null ? " superset" : "") + (joinedBefore ? " cont" : "") },
+            editable ? buildSwipeRow(item, () => removeExercise(ex)) : item,
             editable && state.editOrder
               ? h("div", { class: "order-tools" },
                   h("button", { type: "button", class: "btn quiet", "aria-label": `${ex.name} nach oben`,

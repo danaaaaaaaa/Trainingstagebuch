@@ -1458,6 +1458,24 @@ class SessionStore {
     return this.get(sessionId);
   }
 
+  /** Entfernt eine Übung aus dem laufenden (oder nachgetragenen) Training, samt der dort eingetragenen Sätze.
+   *  Das Workout selbst bleibt unverändert. Bleibt von einem Superset nur eine Übung übrig, löst es sich auf. */
+  async removeExercise(sessionId, exerciseId) {
+    const t = this.db.tables;
+    this._editable(sessionId);
+    const link = t.session_exercises.find((se) => se.session_id === sessionId && se.exercise_id === exerciseId);
+    if (!link) throw notFound("Diese Übung gehört nicht zu diesem Training.");
+    t.session_exercises = t.session_exercises.filter((se) => se !== link);
+    t.set_entries = t.set_entries.filter((e) => !(e.session_id === sessionId && e.exercise_id === exerciseId));
+    const rows = this._rows(sessionId);
+    if (link.superset != null && rows.filter((r) => r.superset === link.superset).length < 2) {
+      rows.forEach((r) => { if (r.superset === link.superset) r.superset = null; });
+    }
+    rows.forEach((row, position) => { row.position = position; });     // neu durchnummerieren
+    await this.db.persist();
+    return this.get(sessionId);
+  }
+
   // ---------- Reihenfolge und Supersätze ----------
 
   /** Die Übungs-Zeilen eines Trainings in der aktuellen Reihenfolge. */
@@ -1868,6 +1886,7 @@ class LocalServer {
     ["POST",   /^\/api\/sessions\/(\d+)\/address$/,            (q, body, id) => sessionStore.setAddress(id, body)],
     ["GET",    /^\/api\/sessions\/needing-address$/,           () => sessionStore.needingAddress()],
     ["POST",   /^\/api\/sessions\/(\d+)\/finish$/,               (q, body, id) => sessionStore.finish(id)],
+    ["DELETE", /^\/api\/sessions\/(\d+)\/exercises\/(\d+)$/,        (q, body, id, ex) => sessionStore.removeExercise(id, ex)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/replace$/, (q, body, id, ex) => sessionStore.replaceExercise(id, ex, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/move$/, (q, body, id, ex) => sessionStore.moveExercise(id, ex, body)],
     ["POST",   /^\/api\/sessions\/(\d+)\/exercises\/(\d+)\/link$/, (q, body, id, ex) => sessionStore.linkExercise(id, ex, body)],
