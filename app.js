@@ -812,7 +812,8 @@ function buildDayDetail(key, sessions) {
             h("div", { class: "setchips" }, sets.map((s) =>
               h("span", { class: "setchip" }, formatSet(s), s.note ? h("em", {}, ` – ${s.note}`) : null))))),
         h("div", { class: "detail-actions" },
-          session.backfilled ? h("a", { class: "btn quiet", href: `#/log/${session.id}` }, "Bearbeiten") : null,
+          // Bei jedem beendeten Training: Öffnen, um z. B. das Workout nachträglich zuzuweisen (nachgetragene sind zusätzlich bearbeitbar)
+          h("a", { class: "btn quiet", href: `#/log/${session.id}` }, session.backfilled ? "Bearbeiten" : "Workout zuweisen"),
           h("button", {
             type: "button", class: "btn quiet danger",
             onclick: () => confirm("Dieses Training mit allen Sätzen löschen?")
