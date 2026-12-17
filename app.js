@@ -355,7 +355,6 @@ async function renderHome() {
     : h("a", { class: "btn primary big", href: "#/start" }, "Neues Workout starten");
 
   return [
-    buildTabs("home"),
     top,
     backupDue() ? h("div", { class: "backup-nudge" },
       h("span", { class: "grow" }, backup.lastBackupAt() ? "Die letzte Sicherung ist schon länger her." : "Noch keine Sicherung vorhanden."),
@@ -2662,19 +2661,12 @@ function buildExercisePicker({ library, excludeIds, submitLabel, onSubmit }) {
 
 /* ----- Bestenliste ----- */
 
-/** Reiter oben: Training (Startseite) und Bestenliste. */
-function buildTabs(active) {
-  const tab = (href, label, key) => h("a", { class: "seg" + (active === key ? " active" : ""), href,
-    "aria-current": active === key ? "page" : null }, label);
-  return h("nav", { class: "segmented main-tabs", "aria-label": "Bereiche" },
-    tab("#/", "Training", "home"), tab("#/leaderboard", "Bestenliste", "board"));
-}
-
 /** Kurzes Datum aus "2026-12-16": "16.12." */
 const shortDay = (key) => `${key.slice(8, 10)}.${key.slice(5, 7)}.`;
 
 async function renderLeaderboard() {
-  const tabs = buildTabs("board");
+  // Kopf mit Rücklink (der Zugang erfolgt über das Pokal-Symbol in der Kopfzeile)
+  const tabs = backLink("#/", "Zurück");
   const head = h("h1", {}, "Bestenliste");
   if (!Leaderboard.configured()) {
     return [tabs, head, h("p", { class: "empty" }, "Die Bestenliste ist noch nicht eingerichtet.")];
@@ -2704,7 +2696,7 @@ async function renderLeaderboard() {
   const scopeButton = (label, scope) => h("button", { type: "button", class: "seg" + (state.boardScope === scope ? " active" : ""),
     onclick: () => { state.boardScope = scope; route(); } }, label);
 
-  return [tabs, head,
+  return [h("div", { class: "board-page" }, tabs, head,
     offline ? h("p", { class: "muted small" }, "Keine Verbindung: Es wird der zuletzt bekannte Stand gezeigt.") : null,
     h("div", { class: "stats-head" }, h("div", { class: "segmented" }, scopeButton("Gesamt", "all"), scopeButton("Letzte 30 d", "days"))),
     h("div", { class: "sheet board" }, ranked.map((u, index) => h("details", { class: "board-item" },
@@ -2716,16 +2708,18 @@ async function renderLeaderboard() {
       h("div", { class: "board-days" }, u.days.length
         ? u.days.map(([day, d]) => h("span", { class: "setchip" }, shortDay(day), d.n > 1 ? ` ×${d.n}` : "", d.b ? " ✎" : ""))
         : h("span", { class: "muted small" }, "Noch keine Trainingstage."))))),
-    h("p", { class: "muted small" }, "✎ = nachgetragenes Training. Geteilt werden nur Anzeigename, Trainingstage und Anzahl, keine Übungen oder Gewichte."),
-    h("div", { class: "home-actions" },
-      h("button", { type: "button", class: "btn quiet", onclick: () => {
-        const name = prompt("Anzeigename (höchstens 20 Zeichen):", auth.name);
-        if (name !== null) perform(() => Leaderboard.setName(name));
-      } }, "Anzeigename ändern"),
-      h("button", { type: "button", class: "btn quiet", onclick: () => {
-        if (confirm("Abmelden? Deine Trainingsdaten auf diesem Gerät bleiben erhalten.")) { Leaderboard.signOut(); route(); }
-      } }, "Abmelden")),
-  ];
+    // Fußbereich: steht immer ganz unten auf der Seite
+    h("footer", { class: "board-foot" },
+      h("p", { class: "muted small" }, "✎ = nachgetragenes Training. Geteilt werden nur Anzeigename, Trainingstage und Anzahl, keine Übungen oder Gewichte."),
+      h("div", { class: "home-actions" },
+        h("button", { type: "button", class: "btn quiet", onclick: () => {
+          const name = prompt("Anzeigename (höchstens 20 Zeichen):", auth.name);
+          if (name !== null) perform(() => Leaderboard.setName(name));
+        } }, "Anzeigename ändern"),
+        h("button", { type: "button", class: "btn quiet", onclick: () => {
+          if (confirm("Abmelden? Deine Trainingsdaten auf diesem Gerät bleiben erhalten.")) { Leaderboard.signOut(); route(); }
+        } }, "Abmelden"))),
+  )];
 }
 
 /** Anmelden oder Registrieren. */

@@ -691,8 +691,6 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .settings-fold { margin-top: 24px; }
 
 /* ----- Reiter und Bestenliste ----- */
-.main-tabs { display: flex; margin: 0 0 14px; }
-.main-tabs .seg { flex: 1; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .board-login { display: flex; flex-direction: column; gap: 10px; }
 .board-login input { width: 100%; }
 .board-item > summary { list-style: none; cursor: pointer; }
@@ -702,3 +700,11 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .board-name { min-width: 0; overflow-wrap: anywhere; }
 .board-manual { font-size: .85rem; color: var(--muted); white-space: nowrap; }
 .board-days { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px 14px; background: var(--fill); }
+
+/* ----- Pokal-Symbol (Bestenliste) in der Kopfzeile, neben der Stoppuhr ----- */
+.board-btn { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: var(--muted); }
+@media (max-width: 480px) { .board-btn { width: 30px; height: 30px; } }
+
+/* Bestenliste: Fußbereich (Legende, Name ändern, Abmelden) ganz unten auf der Seite */
+.board-page { display: flex; flex-direction: column; min-height: calc(100dvh - 110px); }
+.board-foot { margin-top: auto; padding-top: 28px; }
