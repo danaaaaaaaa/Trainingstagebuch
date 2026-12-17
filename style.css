@@ -689,3 +689,16 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .swipe-wrap.swiped .swipe-delete { visibility: visible; }
 
 .settings-fold { margin-top: 24px; }
+
+/* ----- Reiter und Bestenliste ----- */
+.main-tabs { display: flex; margin: 0 0 14px; }
+.main-tabs .seg { flex: 1; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.board-login { display: flex; flex-direction: column; gap: 10px; }
+.board-login input { width: 100%; }
+.board-item > summary { list-style: none; cursor: pointer; }
+.board-item > summary::-webkit-details-marker { display: none; }
+.board-rank { min-width: 1.6ch; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.board-row.me { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.board-name { min-width: 0; overflow-wrap: anywhere; }
+.board-manual { font-size: .85rem; color: var(--muted); white-space: nowrap; }
+.board-days { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px 14px; background: var(--fill); }

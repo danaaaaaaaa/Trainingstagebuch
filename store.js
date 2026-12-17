@@ -1416,6 +1416,22 @@ class SessionStore {
       .map((s) => ({ id: s.id, name: this.db.tables.workouts.find((w) => w.id === s.workout_id).name, started_at: s.started_at }));
   }
 
+  /** Zusammenfassung für die Bestenliste: Anzahl beendeter Trainings (mit mindestens einem Arbeitssatz) und pro Tag
+   *  { n: Trainings, b: davon nachgetragen }. Geteilt werden nur Datum und Anzahl, nichts zu Übungen oder Gewichten. */
+  leaderboardSummary() {
+    const worked = new Set(this.db.tables.set_entries.filter((e) => !e.warmup).map((e) => e.session_id));
+    const days = {};
+    let count = 0;
+    for (const s of this.db.tables.sessions) {
+      if (s.ended_at == null || !worked.has(s.id)) continue;
+      const day = days[s.started_at.slice(0, 10)] ||= { n: 0, b: 0 };
+      day.n += 1;
+      if (s.backfilled) day.b += 1;
+      count += 1;
+    }
+    return { count, days };
+  }
+
   /** Merkt, dass ein Training im Tagebuch angekommen ist. */
   async markDiarySent(id) {
     const session = this._find(id);
@@ -1849,6 +1865,170 @@ class Backup {
    keine Übungen, Sätze oder Gewichte. Das Tagebuch holt den Eintrag ab und löscht
    ihn danach aus dem Briefkasten.
    --------------------------------------------------------------------- */
+
+/** Bestenliste: Anmeldung per E-Mail und Passwort (Firebase Authentication, REST) und eine kleine Zusammenfassung pro Nutzer
+ *  in der Realtime Database. Die eigenen Trainingsdaten bleiben unverändert auf dem Gerät; hochgeladen werden nur
+ *  Anzeigename, Anzahl der Trainings und pro Tag die Anzahl (davon nachgetragen). Ohne Konto funktioniert die App wie bisher. */
+class Leaderboard {
+  /** Vom Betreiber einzutragen (öffentlich gedacht, kein Geheimnis): Datenbank-Adresse und Web-API-Schlüssel. */
+  static CONFIG = { url: "", apiKey: "" };
+  static KEY = "leaderboardAuth";
+  static HASH_KEY = "leaderboardHash";
+  static CACHE_KEY = "leaderboardCache";
+
+  static configured() {
+    const { url, apiKey } = Leaderboard.CONFIG;
+    return /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(firebaseio\.com|firebasedatabase\.app)$/.test(url) && apiKey.length > 10;
+  }
+
+  /** Gespeicherte Anmeldung { uid, email, name, refreshToken, idToken, expiresAt } oder null. */
+  static auth() {
+    try { return JSON.parse(localStorage.getItem(Leaderboard.KEY) || "null"); } catch { return null; }
+  }
+  static _save(auth) { localStorage.setItem(Leaderboard.KEY, JSON.stringify(auth)); }
+
+  /** Firebase-Fehlermeldungen auf verständliches Deutsch. */
+  static _message(code) {
+    const known = {
+      EMAIL_EXISTS: "Diese E-Mail-Adresse ist schon registriert.",
+      INVALID_EMAIL: "Bitte eine gültige E-Mail-Adresse eingeben.",
+      INVALID_LOGIN_CREDENTIALS: "E-Mail oder Passwort stimmt nicht.",
+      INVALID_PASSWORD: "E-Mail oder Passwort stimmt nicht.",
+      EMAIL_NOT_FOUND: "Zu dieser E-Mail-Adresse gibt es kein Konto.",
+      USER_DISABLED: "Dieses Konto ist gesperrt.",
+      TOO_MANY_ATTEMPTS_TRY_LATER: "Zu viele Versuche. Bitte später erneut probieren.",
+      OPERATION_NOT_ALLOWED: "Anmeldung per E-Mail ist im Firebase-Projekt noch nicht aktiviert.",
+    };
+    const key = String(code || "").split(" ")[0];
+    return known[key] || (key.startsWith("WEAK_PASSWORD") ? "Das Passwort ist zu schwach (mindestens 6 Zeichen)." : "Anmeldung fehlgeschlagen.");
+  }
+
+  static async _identity(endpoint, body) {
+    let response;
+    try {
+      response = await fetch(`https://identitytoolkit.googleapis.com/v1/${endpoint}?key=${Leaderboard.CONFIG.apiKey}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+    } catch { throw new AppError("Keine Verbindung. Zum Anmelden wird Internet gebraucht.", 503); }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new AppError(Leaderboard._message(data?.error?.message), 400);
+    return data;
+  }
+
+  static _cleanName(name) {
+    const clean = String(name ?? "").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length > 20) throw new AppError("Bitte einen Anzeigenamen mit 1 bis 20 Zeichen eingeben.", 422);
+    return clean;
+  }
+
+  static _store(data, email, name) {
+    Leaderboard._save({
+      uid: data.localId, email, name, refreshToken: data.refreshToken, idToken: data.idToken,
+      expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000,
+    });
+  }
+
+  /** Neues Konto anlegen und sofort anmelden. */
+  static async signUp(email, password, name) {
+    const clean = Leaderboard._cleanName(name);
+    const data = await Leaderboard._identity("accounts:signUp", { email: email.trim(), password, returnSecureToken: true });
+    Leaderboard._store(data, email.trim(), clean);
+    return Leaderboard.publish(true);
+  }
+
+  /** Anmelden. Der Anzeigename wird aus dem Gerät übernommen, sonst aus der Bestenliste geholt, sonst aus der E-Mail gebildet. */
+  static async signIn(email, password) {
+    const data = await Leaderboard._identity("accounts:signInWithPassword", { email: email.trim(), password, returnSecureToken: true });
+    const previous = Leaderboard.auth();
+    let name = previous?.uid === data.localId ? previous.name : null;
+    Leaderboard._store(data, email.trim(), name || email.split("@")[0].slice(0, 20));
+    if (!name) {
+      try { name = (await Leaderboard._db(`leaderboard/${data.localId}/name`, "GET")) || null; } catch { /* Name bleibt Vorschlag */ }
+      if (name) Leaderboard._save({ ...Leaderboard.auth(), name });
+    }
+    return Leaderboard.publish(true);
+  }
+
+  static async resetPassword(email) {
+    await Leaderboard._identity("accounts:sendOobCode", { requestType: "PASSWORD_RESET", email: email.trim() });
+  }
+
+  static signOut() {
+    localStorage.removeItem(Leaderboard.KEY);
+    localStorage.removeItem(Leaderboard.HASH_KEY);
+  }
+
+  static async setName(name) {
+    Leaderboard._save({ ...Leaderboard.auth(), name: Leaderboard._cleanName(name) });
+    return Leaderboard.publish(true);
+  }
+
+  /** Gültiges Zugriffstoken; wird bei Bedarf erneuert. */
+  static async _token() {
+    const auth = Leaderboard.auth();
+    if (!auth) throw new AppError("Nicht angemeldet.", 401);
+    if (auth.expiresAt - 60000 > Date.now()) return auth.idToken;
+    let response;
+    try {
+      response = await fetch(`https://securetoken.googleapis.com/v1/token?key=${Leaderboard.CONFIG.apiKey}`, {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: auth.refreshToken }),
+      });
+    } catch { throw new AppError("Keine Verbindung.", 503); }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new AppError("Die Anmeldung ist abgelaufen. Bitte neu anmelden.", 401);
+    Leaderboard._save({ ...auth, idToken: data.id_token, refreshToken: data.refresh_token,
+      expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000 });
+    return data.id_token;
+  }
+
+  static async _db(path, method, body) {
+    const token = await Leaderboard._token();
+    let response;
+    try {
+      response = await fetch(`${Leaderboard.CONFIG.url}/${path}.json?auth=${encodeURIComponent(token)}`,
+        { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch { throw new AppError("Keine Verbindung.", 503); }
+    if (!response.ok) throw new AppError(response.status === 401 || response.status === 403
+      ? "Zugriff verweigert (Regeln im Firebase-Projekt prüfen)." : `Fehler ${response.status}`, response.status);
+    return response.json();
+  }
+
+  /** Eigene Zusammenfassung hochladen (ganzer Stand, deshalb nie doppelt gezählt). Ändert sich nichts, passiert nichts.
+   *  Schlägt es fehl (z. B. offline), wird es später erneut versucht. */
+  static async publish(force = false) {
+    const auth = Leaderboard.auth();
+    if (!Leaderboard.configured() || !auth || Leaderboard.busy) return false;
+    Leaderboard.busy = true;
+    try {
+      await ready;
+      const { count, days } = sessionStore.leaderboardSummary();
+      const stamp = JSON.stringify({ name: auth.name, count, days });
+      if (!force && localStorage.getItem(Leaderboard.HASH_KEY) === stamp) return false;
+      const entry = { name: auth.name, count, updated: Date.now() };
+      if (count) entry.days = days;
+      await Leaderboard._db(`leaderboard/${auth.uid}`, "PUT", entry);
+      localStorage.setItem(Leaderboard.HASH_KEY, stamp);
+      return true;
+    } catch (error) {
+      if (force) throw error;
+      return false;
+    } finally { Leaderboard.busy = false; }
+  }
+
+  /** Alle Nutzer: [{ uid, name, count, days }]. Das Ergebnis wird für die Anzeige ohne Internet zwischengespeichert. */
+  static async fetchAll() {
+    const data = (await Leaderboard._db("leaderboard", "GET")) || {};
+    const list = Object.entries(data).filter(([, v]) => v && typeof v.name === "string")
+      .map(([uid, v]) => ({ uid, name: v.name, count: Number(v.count) || 0, days: v.days || {} }));
+    try { localStorage.setItem(Leaderboard.CACHE_KEY, JSON.stringify(list)); } catch { /* ohne Zwischenspeicher weiter */ }
+    return list;
+  }
+
+  static cached() {
+    try { return JSON.parse(localStorage.getItem(Leaderboard.CACHE_KEY) || "null"); } catch { return null; }
+  }
+}
 
 class DiaryLink {
   static KEY = "diaryLink";

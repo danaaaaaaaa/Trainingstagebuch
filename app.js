@@ -192,6 +192,7 @@ const state = {
   timerTab: "stopwatch",                          // Timer-Seite: "stopwatch" oder "interval"
   timerDraft: { name: "", repeats: 5, steps: [{ kind: "work", seconds: 40, name: "" }, { kind: "rest", seconds: 20, name: "" }] },   // Entwurf im Editor
   warmupOpen: false,                              // Aufwärmen-Formular auf der Trainingsseite aufgeklappt?
+  boardScope: "all",                             // Bestenliste: "all" = Gesamt, "days" = letzte 30 Tage
   statsScope: "days",                             // Statistik: "last" = letztes Training, "days" = letzte 30 Tage, "all" = alles
 };
 
@@ -354,6 +355,7 @@ async function renderHome() {
     : h("a", { class: "btn primary big", href: "#/start" }, "Neues Workout starten");
 
   return [
+    buildTabs("home"),
     top,
     backupDue() ? h("div", { class: "backup-nudge" },
       h("span", { class: "grow" }, backup.lastBackupAt() ? "Die letzte Sicherung ist schon länger her." : "Noch keine Sicherung vorhanden."),
@@ -1862,6 +1864,7 @@ function buildSessionPage(session, workouts = []) {
     perform(async () => {
       await Api.post(`/api/sessions/${session.id}/finish`);
       DiaryLink.flush();                                   // Training ins Tagebuch melden (im Hintergrund)
+      Leaderboard.publish();                               // Bestenliste aktualisieren (im Hintergrund)
       location.hash = "#/";
     });
   };
@@ -2657,6 +2660,95 @@ function buildExercisePicker({ library, excludeIds, submitLabel, onSubmit }) {
 }
 
 
+/* ----- Bestenliste ----- */
+
+/** Reiter oben: Training (Startseite) und Bestenliste. */
+function buildTabs(active) {
+  const tab = (href, label, key) => h("a", { class: "seg" + (active === key ? " active" : ""), href,
+    "aria-current": active === key ? "page" : null }, label);
+  return h("nav", { class: "segmented main-tabs", "aria-label": "Bereiche" },
+    tab("#/", "Training", "home"), tab("#/leaderboard", "Bestenliste", "board"));
+}
+
+/** Kurzes Datum aus "2026-12-16": "16.12." */
+const shortDay = (key) => `${key.slice(8, 10)}.${key.slice(5, 7)}.`;
+
+async function renderLeaderboard() {
+  const tabs = buildTabs("board");
+  const head = h("h1", {}, "Bestenliste");
+  if (!Leaderboard.configured()) {
+    return [tabs, head, h("p", { class: "empty" }, "Die Bestenliste ist noch nicht eingerichtet.")];
+  }
+  const auth = Leaderboard.auth();
+  if (!auth) return [tabs, head, buildBoardLogin()];
+
+  // Eigenen Stand zuerst hochladen (schlägt das offline fehl, zeigt die Liste den zuletzt bekannten Stand)
+  await Leaderboard.publish();
+  let users, offline = false;
+  try { users = await Leaderboard.fetchAll(); }
+  catch (error) {
+    if (error.status === 401) { Leaderboard.signOut(); return [tabs, head, buildBoardLogin(error.message)]; }
+    users = Leaderboard.cached() || [];
+    offline = true;
+  }
+  // Der eigene Eintrag kommt immer frisch vom Gerät
+  const mine = sessionStore.leaderboardSummary();
+  users = users.filter((u) => u.uid !== auth.uid).concat([{ uid: auth.uid, name: auth.name, count: mine.count, days: mine.days }]);
+
+  const since = state.boardScope === "days" ? dayKey(new Date(Date.now() - 29 * 86400000)) : "";
+  const ranked = users.map((u) => {
+    const days = Object.entries(u.days || {}).filter(([day]) => day >= since).sort((a, b) => b[0].localeCompare(a[0]));
+    return { ...u, days, total: days.reduce((sum, [, d]) => sum + (d.n || 0), 0), manual: days.reduce((sum, [, d]) => sum + (d.b || 0), 0) };
+  }).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "de"));
+
+  const scopeButton = (label, scope) => h("button", { type: "button", class: "seg" + (state.boardScope === scope ? " active" : ""),
+    onclick: () => { state.boardScope = scope; route(); } }, label);
+
+  return [tabs, head,
+    offline ? h("p", { class: "muted small" }, "Keine Verbindung: Es wird der zuletzt bekannte Stand gezeigt.") : null,
+    h("div", { class: "stats-head" }, h("div", { class: "segmented" }, scopeButton("Gesamt", "all"), scopeButton("Letzte 30 d", "days"))),
+    h("div", { class: "sheet board" }, ranked.map((u, index) => h("details", { class: "board-item" },
+      h("summary", { class: "row board-row" + (u.uid === auth.uid ? " me" : "") },
+        h("span", { class: "board-rank" }, String(index + 1)),
+        h("span", { class: "grow board-name" }, u.name, u.uid === auth.uid ? h("span", { class: "muted small" }, " (du)") : null),
+        u.manual ? h("span", { class: "board-manual", title: "davon nachgetragen" }, `✎ ${u.manual}`) : null,
+        h("strong", {}, plural(u.total, "Training", "Trainings"))),
+      h("div", { class: "board-days" }, u.days.length
+        ? u.days.map(([day, d]) => h("span", { class: "setchip" }, shortDay(day), d.n > 1 ? ` ×${d.n}` : "", d.b ? " ✎" : ""))
+        : h("span", { class: "muted small" }, "Noch keine Trainingstage."))))),
+    h("p", { class: "muted small" }, "✎ = nachgetragenes Training. Geteilt werden nur Anzeigename, Trainingstage und Anzahl, keine Übungen oder Gewichte."),
+    h("div", { class: "home-actions" },
+      h("button", { type: "button", class: "btn quiet", onclick: () => {
+        const name = prompt("Anzeigename (höchstens 20 Zeichen):", auth.name);
+        if (name !== null) perform(() => Leaderboard.setName(name));
+      } }, "Anzeigename ändern"),
+      h("button", { type: "button", class: "btn quiet", onclick: () => {
+        if (confirm("Abmelden? Deine Trainingsdaten auf diesem Gerät bleiben erhalten.")) { Leaderboard.signOut(); route(); }
+      } }, "Abmelden")),
+  ];
+}
+
+/** Anmelden oder Registrieren. */
+function buildBoardLogin(message = null) {
+  const field = (attrs) => h("input", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", ...attrs });
+  const name = field({ type: "text", maxlength: 20, placeholder: "Anzeigename (nur beim Registrieren)", "aria-label": "Anzeigename", autocapitalize: "words" });
+  const email = field({ type: "email", placeholder: "E-Mail", autocomplete: "email", "aria-label": "E-Mail" });
+  const password = field({ type: "password", placeholder: "Passwort (mind. 6 Zeichen)", autocomplete: "current-password", "aria-label": "Passwort" });
+  return h("section", { class: "board-login" },
+    message ? h("p", { class: "warn" }, message) : null,
+    h("p", { class: "muted small" }, "Melde dich an, um dich mit anderen zu vergleichen. Alle Trainings auf diesem Gerät zählen sofort mit; "
+      + "dabei gehen keine Daten verloren. Andere sehen nur Anzeigename, Trainingstage und Anzahl, nie deine E-Mail."),
+    name, email, password,
+    h("div", { class: "home-actions" },
+      h("button", { type: "button", class: "btn primary", onclick: () => perform(() => Leaderboard.signIn(email.value, password.value)) }, "Anmelden"),
+      h("button", { type: "button", class: "btn", onclick: () => perform(() => Leaderboard.signUp(email.value, password.value, name.value)) }, "Registrieren")),
+    h("p", {}, h("button", { type: "button", class: "btn quiet", onclick: () => perform(async () => {
+      if (!email.value.trim()) throw new AppError("Bitte zuerst die E-Mail-Adresse eintragen.", 422);
+      await Leaderboard.resetPassword(email.value);
+      toast("Mail zum Zurücksetzen des Passworts gesendet.");
+    }) }, "Passwort vergessen")));
+}
+
 /* ----- Einstellungen ----- */
 
 /** Zeile mit Schalter: Titel, kurze Erklärung, Umschalter. */
@@ -2765,6 +2857,7 @@ const routes = [
   [/^#\/add\/(\d+)$/, renderAddExercise],
   [/^#\/timer$/, renderTimer],
   [/^#\/settings$/, renderSettings],
+  [/^#\/leaderboard$/, renderLeaderboard],
   [/^#\/muscles$/, renderMuscles],
   [/^#\/edit\/(\d+)$/, renderEditExercise],
 ];
@@ -2816,6 +2909,8 @@ route();
 // Noch nicht gemeldete Trainings ans Tagebuch senden (beim Start und sobald wieder Internet da ist)
 DiaryLink.flush();
 window.addEventListener("online", () => DiaryLink.flush());
+Leaderboard.publish();                                    // Stand in der Bestenliste aktuell halten (nur mit Anmeldung)
+window.addEventListener("online", () => Leaderboard.publish());
 
 // Service Worker: speichert die App-Dateien, damit sie auch ohne Internet startet
 if ("serviceWorker" in navigator) {
