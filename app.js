@@ -183,6 +183,7 @@ async function saveFile(name, text, type) {
 
 const state = {
   openFolds: new Set(),   // geöffnete Bereiche der Startseite
+  progressMetric: "weight", // Gewichtsentwicklung: "weight" oder "e1rm"
   progressExercise: null, // gewählte Übung bei der Gewichtsentwicklung
   editOrder: false,   // Reihenfolge/Supersätze bearbeiten (Training-Seite)
   session: null,                                  // laufendes Training (oder null)
@@ -465,6 +466,9 @@ function buildTrendChart(points, ariaLabel, onPick) {
 
 /* ----- Gewichtsentwicklung pro Übung ----- */
 
+/** Auf eine Nachkommastelle runden (für das geschätzte 1RM). */
+const round1 = (value) => Math.round(value * 10) / 10;
+
 /** Wähle eine Übung: Das Diagramm zeigt pro Trainingstag das höchste verwendete Gewicht.
  *  Ein Tipp auf einen Punkt zeigt Datum, Gewicht und Wiederholungen. */
 function buildWeightProgress(list) {
@@ -473,9 +477,14 @@ function buildWeightProgress(list) {
   }
   const current = list.find((item) => item.exercise_id === state.progressExercise) || list[0];
   const detail = h("p", { class: "muted", "aria-live": "polite" });
+  const oneRm = state.progressMetric === "e1rm";            // Anzeige: geschätztes 1RM statt höchstes Gewicht
   const showPoint = (p) => {
-    detail.textContent = `${formatDay(p.day)}: ${numberFormat.format(p.weight)} kg × ${p.reps} Wdh.`;
+    detail.textContent = oneRm
+      ? `${formatDay(p.day)}: ca. ${numberFormat.format(round1(p.e1rm))} kg (aus ${numberFormat.format(p.e1w)} kg × ${p.e1r} Wdh.)`
+      : `${formatDay(p.day)}: ${numberFormat.format(p.weight)} kg × ${p.reps} Wdh.`;
   };
+  const metricButton = (label, metric) => h("button", { type: "button", class: "seg" + ((state.progressMetric || "weight") === metric ? " active" : ""),
+    onclick: () => { state.progressMetric = metric; route(); } }, label);
 
   const select = h("select", {
     "aria-label": "Übung wählen", class: "progress-select",
@@ -483,19 +492,33 @@ function buildWeightProgress(list) {
   }, list.map((item) => h("option", { value: item.exercise_id }, item.exercise_name)));
   select.value = String(current.exercise_id);
 
-  const first = current.points[0];
-  const last = current.points[current.points.length - 1];
-  const change = last.weight - first.weight;
+  // Punkte der gewählten Ansicht; beim 1RM nur Tage mit auswertbarem Satz (höchstens 12 Wdh.)
+  const points = oneRm ? current.points.filter((p) => p.e1rm != null) : current.points;
+  const metric = (p) => (oneRm ? p.e1rm : p.weight);
+  const picker = h("div", { class: "stats-head" }, h("div", { class: "segmented" },
+    metricButton("Gewicht", "weight"), metricButton("1RM geschätzt", "e1rm")));
+  const info = oneRm
+    ? "Geschätztes Maximum für eine Wiederholung nach Epley: Gewicht × (1 + Wdh. ÷ 30). Pro Tag zählt der beste Satz mit höchstens 12 Wiederholungen. Aufwärmsätze zählen nicht. Tippe auf einen Punkt für Details."
+    : "Pro Trainingstag zählt das höchste Gewicht. Tippe auf einen Punkt, um Datum, Gewicht und Wiederholungen zu sehen.";
+  if (!points.length) {
+    return h("div", { class: "weight-progress" }, withInfo(select, info), picker,
+      h("p", { class: "empty" }, "Für diese Übung gibt es noch keinen Satz mit höchstens 12 Wiederholungen."));
+  }
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  const change = metric(last) - metric(first);
+  const unit = (v) => `${numberFormat.format(oneRm ? round1(v) : v)} kg`;
   showPoint(last);
 
   return h("div", { class: "weight-progress" },
-    withInfo(select, "Pro Trainingstag zählt das höchste Gewicht. Tippe auf einen Punkt, um Datum, Gewicht und Wiederholungen zu sehen."),
-    buildTrendChart(current.points.map((p) => ({ ...p, value: p.weight })),
-      `Gewicht für ${current.exercise_name}, zuletzt ${numberFormat.format(last.weight)} kg`, showPoint),
+    withInfo(select, info), picker,
+    buildTrendChart(points.map((p) => ({ ...p, value: metric(p) })),
+      `${oneRm ? "Geschätztes 1RM" : "Gewicht"} für ${current.exercise_name}, zuletzt ${unit(metric(last))}`, showPoint),
     detail,
     h("p", { class: "muted small" },
-      current.points.length > 1
-        ? `Von ${numberFormat.format(first.weight)} kg auf ${numberFormat.format(last.weight)} kg (${change >= 0 ? "+" : "−"}${numberFormat.format(Math.abs(change))} kg) in ${plural(current.points.length, "Training", "Trainings")}.`
+      points.length > 1
+        ? `Von ${unit(metric(first))} auf ${unit(metric(last))} (${change >= 0 ? "+" : "−"}${unit(Math.abs(change))}) in ${plural(points.length, "Training", "Trainings")}.`
         : "Bisher gibt es nur ein Training mit Gewicht."));
 }
 
@@ -2231,7 +2254,28 @@ function buildProgressChart(history) {
       points.map((p, i) => svg("circle", { class: "chart-dot", cx: x(i), cy: y(p.value), r: 4 })),
       label(shortDay(points[0].key), { x: left, y: H - 8, "text-anchor": "start" }),
       label(shortDay(points[points.length - 1].key), { x: W - right, y: H - 8, "text-anchor": "end" })),
-    h("p", { class: "muted small" }, `Bestwert: ${numberFormat.format(best.value)} ${unit} (${shortDay(best.key)})`));
+    h("p", { class: "muted small" }, `Bestwert: ${numberFormat.format(best.value)} ${unit} (${shortDay(best.key)})`),
+    buildOneRmLine(history));
+}
+
+/** Zeile "Geschätztes 1RM" unter dem Fortschrittsdiagramm: aktueller Wert (bester Satz des letzten Trainingstags)
+ *  und Bestwert über alle Tage. Nur bei Gewichtsübungen, Aufwärmsätze und Sätze über 12 Wdh. zählen nicht. */
+function buildOneRmLine(history) {
+  if (history.some((s) => s.seconds)) return null;
+  const perDay = new Map();                                  // Tag -> bestes 1RM dieses Tages
+  for (const s of history) {
+    if (s.warmup) continue;
+    const estimate = SessionStore.oneRepMax(s.weight + (s.bodyweight ? s.body_kg ?? 0 : 0), s.reps);
+    if (estimate == null) continue;
+    const day = dayKey(new Date(s.logged_at));
+    perDay.set(day, Math.max(perDay.get(day) ?? 0, estimate));
+  }
+  if (!perDay.size) return null;
+  const days = [...perDay.keys()].sort();
+  const now = perDay.get(days[days.length - 1]);
+  const top = Math.max(...perDay.values());
+  return h("p", { class: "muted small" },
+    `Geschätztes 1RM: aktuell ca. ${numberFormat.format(round1(now))} kg, Bestwert ca. ${numberFormat.format(round1(top))} kg.`);
 }
 
 /** Alle bisherigen Sätze einer Übung, nach Datum gruppiert. Neuestes Datum und

@@ -880,6 +880,13 @@ class SessionStore {
     return best ? best.kg : null;
   }
 
+  /** Geschätztes 1-Wiederholungs-Maximum nach Epley: Gewicht × (1 + Wdh. / 30).
+   *  Eine Wiederholung zählt direkt. Ab 13 Wiederholungen wird die Schätzung zu ungenau: dann null. */
+  static oneRepMax(load, reps) {
+    if (!(load > 0) || !(reps >= 1) || reps > 12) return null;
+    return reps === 1 ? load : load * (1 + reps / 30);
+  }
+
   /** Gewicht, das ein Satz bewegt hat: bei Körpergewichts-Sätzen das Körpergewicht (falls schon
    *  eingetragen) plus Zusatzgewicht, sonst das eingetragene Gewicht. Grundlage aller Auswertungen. */
   _load(entry, weight = entry.weight) {
@@ -1281,10 +1288,14 @@ class SessionStore {
       if (!(load > 0) || entry.warmup) continue;
       const days = perExercise.get(entry.exercise_id) || new Map();
       const day = entry.logged_at.slice(0, 10);
-      const best = days.get(day);
+      let best = days.get(day);
       if (!best || load > best.weight || (load === best.weight && entry.reps > best.reps)) {
-        days.set(day, { day, weight: load, reps: entry.reps });
+        best = { ...(best || {}), day, weight: load, reps: entry.reps };
+        days.set(day, best);
       }
+      // Bestes geschätztes 1RM des Tages (kann aus einem anderen Satz stammen als das schwerste Gewicht)
+      const estimate = SessionStore.oneRepMax(load, entry.reps);
+      if (estimate != null && !(estimate <= (best.e1rm ?? 0))) Object.assign(best, { e1rm: estimate, e1w: load, e1r: entry.reps });
       perExercise.set(entry.exercise_id, days);
     }
     return [...perExercise.entries()]
