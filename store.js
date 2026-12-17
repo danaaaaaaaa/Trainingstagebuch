@@ -1871,7 +1871,7 @@ class Backup {
  *  Anzeigename, Anzahl der Trainings und pro Tag die Anzahl (davon nachgetragen). Ohne Konto funktioniert die App wie bisher. */
 class Leaderboard {
   /** Vom Betreiber einzutragen (öffentlich gedacht, kein Geheimnis): Datenbank-Adresse und Web-API-Schlüssel. */
-  static CONFIG = { url: "", apiKey: "" };
+  static CONFIG = { url: "https://trainingstagebuch-6752d-default-rtdb.europe-west1.firebasedatabase.app", apiKey: "AIzaSyDwN9usTtvGEOzTWCIv6DFhIvQbb31wC7U" };
   static KEY = "leaderboardAuth";
   static HASH_KEY = "leaderboardHash";
   static CACHE_KEY = "leaderboardCache";
