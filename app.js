@@ -2023,7 +2023,12 @@ async function buildExercisePage(session, exerciseId) {
   const dropToggle = h("button", { type: "button", class: "btn quiet", onclick: () => addDrop() },
     "Satz aufteilen");
 
-  /** Fügt eine Zeile "Weitere Wdh. / Reduziert (kg)" hinzu. */
+  /** Wiederholungen des letzten Satzes insgesamt (inkl. dessen Teilsätze); 0 ohne Vorgänger. */
+  const previousTotalReps = previous ? previous.reps + (previous.drops || []).reduce((n, d) => n + d.reps, 0) : 0;
+
+  /** Fügt eine Zeile "Weitere Wdh. / Reduziert (kg)" hinzu.
+   *  Vorbelegung: Gewicht des letzten Satzes; Wiederholungen = Gesamt-Wdh. des letzten Satzes
+   *  minus bereits eingetragene Wdh. dieses Satzes (nur wenn die Differenz positiv ist). */
   function addDrop() {
     const reps = h("input", {
       type: "number", inputmode: "numeric", min: 1, max: 1000, step: 1, required: true,
@@ -2033,6 +2038,10 @@ async function buildExercisePage(session, exerciseId) {
       type: "number", inputmode: "decimal", min: 0, max: 1000, step: "any",
       "aria-label": "Gewicht des Teilsatzes in kg", placeholder: "kg",
     });
+    if (previous && !(previous.bodyweight && previous.weight === 0)) weight.value = previous.weight;
+    const entered = (Number(document.getElementById("field-reps")?.value) || 0)
+      + dropRows.reduce((n, d) => n + (Number(d.reps.value) || 0), 0);
+    if (previousTotalReps - entered > 0) reps.value = previousTotalReps - entered;
     const drop = { reps, weight };
     drop.row = h("div", { class: "drop-row" }, reps, weight,
       h("button", { type: "button", class: "icon-x", "aria-label": "Reduzierung entfernen", onclick: () => removeDrop(drop) }, "✕"));
@@ -2040,6 +2049,7 @@ async function buildExercisePage(session, exerciseId) {
     dropList.append(drop.row);
     syncWeightField();
     reps.focus();
+    reps.select();
   }
 
   function removeDrop(drop) {
