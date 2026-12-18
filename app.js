@@ -963,7 +963,7 @@ function buildRest(rest, { compact = false, heading = true } = {}) {
   const fmt = (seconds) => formatDuration(seconds);
   return h("section", { class: "rest-stats", "aria-label": "Zeit zwischen den Sätzen" },
     heading ? h("h3", {}, "Zeit zwischen den Sätzen") : null,
-    h("p", { class: "muted small" }, `Ø ${fmt(rest.average)} min. Abstände über 15 Minuten zählen nicht, nachgetragene Trainings auch nicht.`),
+    h("p", { class: "muted small" }, `Ø ${fmt(rest.average)} min. Pro Pause sind 30 s für den Satz abgezogen. Abstände über 15 Minuten zählen nicht, nachgetragene Trainings auch nicht.`),
     !compact && rest.sessions.length > 1 ? h("div", { class: "sheet" },
       rest.sessions.slice(0, 10).map((s) => h("div", { class: "row" },
         h("span", { class: "grow" }, `${formatDay(dayKey(new Date(s.started_at)))} · ${s.workout_name}`),

@@ -951,12 +951,17 @@ class SessionStore {
 
   /** Zeiten zwischen aufeinanderfolgenden Sätzen als [{ seconds, exercise_id }] (die Übung ist die des späteren Satzes).
    *  Zu kurze (unter 5 s, meist Eingabefehler) und zu lange Abstände (über 15 Minuten: Unterbrechung) zählen nicht.
-   *  Die Sätze müssen nach Zeit sortiert sein. */
+   *  Von jedem Abstand werden SET_SECONDS (30 s) für die Dauer des Satzes selbst abgezogen (nicht unter 0);
+   *  geprüft wird dabei der Rohabstand. Die Sätze müssen nach Zeit sortiert sein. */
+  static SET_SECONDS = 30;
+
   static _gaps(sets) {
     const gaps = [];
     for (let i = 1; i < sets.length; i++) {
       const seconds = (timeOf(sets[i].logged_at) - timeOf(sets[i - 1].logged_at)) / 1000;
-      if (seconds >= 5 && seconds <= 15 * 60) gaps.push({ seconds, exercise_id: sets[i].exercise_id });
+      if (seconds >= 5 && seconds <= 15 * 60) {
+        gaps.push({ seconds: Math.max(0, seconds - SessionStore.SET_SECONDS), exercise_id: sets[i].exercise_id });
+      }
     }
     return gaps;
   }
