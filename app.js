@@ -418,16 +418,41 @@ function buildBodyWeight(entries) {            // entries: neueste zuerst
       : null);
 }
 
+/** Macht ein Diagramm antippbar: Ein Tipp (oder Wischen) irgendwo auf dem Diagramm wählt den
+ *  nächstgelegenen Wert. Der Wert wird hervorgehoben und onPick(index) aufgerufen.
+ *  chart: das SVG-Element, width: Breite der viewBox, xs: x-Position jedes Werts in viewBox-Einheiten,
+ *  marks: je Wert das Element, das hervorgehoben wird (Punkt oder Säule), cursor: Hilfslinie oder null.
+ *  Senkrechtes Wischen scrollt weiter die Seite (touch-action im CSS). */
+function enableChartPick(chart, width, xs, marks, onPick, cursor = null) {
+  let picked = -1;
+  const pick = (event) => {
+    const box = chart.getBoundingClientRect();
+    if (!box.width) return;
+    const at = ((event.clientX - box.left) / box.width) * width;
+    let nearest = 0;
+    xs.forEach((x, i) => { if (Math.abs(x - at) < Math.abs(xs[nearest] - at)) nearest = i; });
+    if (nearest === picked) return;
+    marks[picked]?.classList.remove("picked");
+    picked = nearest;
+    marks[picked]?.classList.add("picked");
+    if (cursor) { cursor.setAttribute("x1", xs[picked]); cursor.setAttribute("x2", xs[picked]); cursor.removeAttribute("hidden"); }
+    onPick(picked);
+  };
+  chart.classList.add("pickable");
+  chart.addEventListener("pointerdown", pick);
+  chart.addEventListener("pointermove", (event) => { if (event.buttons) pick(event); });   // Maus nur bei gedrückter Taste
+}
+
 /** Liniendiagramm des Körpergewichts (älteste Werte links). Erst ab zwei Einträgen. */
 function buildWeightChart(entries) {
   if (entries.length < 2) return null;
   const points = [...entries].reverse().slice(-60).map((p) => ({ day: p.day, value: p.kg }));   // letzte 60 Einträge
-  return buildTrendChart(points, `Körpergewicht von ${numberFormat.format(points[0].value)} auf ${numberFormat.format(points[points.length - 1].value)} kg`);
+  return buildTrendChart(points, `Körpergewicht von ${numberFormat.format(points[0].value)} auf ${numberFormat.format(points[points.length - 1].value)} kg`, null, " kg");
 }
 
 /** Allgemeines Liniendiagramm über die Zeit. points: [{ day: "2026-11-08", value }], älteste zuerst.
  *  Mit onPick(point) sind die Punkte antippbar (auch per Tastatur). */
-function buildTrendChart(points, ariaLabel, onPick) {
+function buildTrendChart(points, ariaLabel, onPick, unit = "") {
   const W = 320, H = 150, left = 40, right = 12, top = 14, bottom = 28;
   const low = Math.min(...points.map((p) => p.value));
   const high = Math.max(...points.map((p) => p.value));
@@ -443,7 +468,6 @@ function buildTrendChart(points, ariaLabel, onPick) {
       dot.setAttribute("tabindex", "0");
       dot.setAttribute("role", "button");
       dot.setAttribute("aria-label", `${shortDay(p.day)}: ${numberFormat.format(p.value)}`);
-      dot.addEventListener("click", () => onPick(p));
       dot.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPick(p); }
       });
@@ -451,17 +475,25 @@ function buildTrendChart(points, ariaLabel, onPick) {
     return dot;
   });
 
-  return svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": ariaLabel },
+  const cursor = svg("line", { class: "chart-cursor", y1: top, y2: H - bottom, hidden: "" });
+  const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": ariaLabel },
     svg("line", { class: "chart-grid", x1: left, x2: W - right, y1: y(high), y2: y(high) }),
     svg("line", { class: "chart-grid", x1: left, x2: W - right, y1: y(low), y2: y(low) }),
     label(numberFormat.format(high), { x: left - 6, y: y(high) + 4, "text-anchor": "end" }),
     high === low ? null : label(numberFormat.format(low), { x: left - 6, y: y(low) + 4, "text-anchor": "end" }),
+    cursor,
     points.length > 1
       ? svg("polyline", { class: "chart-line", points: points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ") })
       : null,
     dots,
     label(shortDay(points[0].day), { x: left, y: H - 8, "text-anchor": "start" }),
     points.length > 1 ? label(shortDay(points[points.length - 1].day), { x: W - right, y: H - 8, "text-anchor": "end" }) : null);
+
+  // Antippen: nächstgelegenen Wert wählen. Ohne eigene Anzeige (onPick) erscheint der Wert unter dem Diagramm.
+  const readout = onPick ? null : h("p", { class: "muted", "aria-live": "polite" }, "Tippe auf das Diagramm, um die Werte zu sehen.");
+  enableChartPick(chart, W, points.map((_, i) => x(i)), dots,
+    (i) => (onPick ? onPick(points[i]) : (readout.textContent = `${formatDay(points[i].day)}: ${numberFormat.format(points[i].value)}${unit}`)), cursor);
+  return readout ? h("div", {}, chart, readout) : chart;
 }
 
 /* ----- Gewichtsentwicklung pro Übung ----- */
@@ -695,6 +727,8 @@ function buildAnalysis({ exercises, muscles, timeline }) {   // liefert { chart,
   const slot = (W - left - right) / timeline.length;
   const barWidth = Math.max(2, slot * 0.7);
   const labelStep = Math.ceil(timeline.length / (perDay ? 8 : 6));    // nicht jede Säule beschriften
+  // Hinterlegte Streifen je Säule (auch bei Wert 0): beim Antippen wird der gewählte Streifen hervorgehoben
+  const marks = timeline.map((t, i) => svg("rect", { class: "bar-slot", x: left + i * slot, y: top - 6, width: slot, height: H - bottom - top + 6, rx: 3 }));
   const bars = timeline.map((t, i) => {
     const height = (t.volume / max) * (H - top - bottom);
     return [
@@ -711,14 +745,23 @@ function buildAnalysis({ exercises, muscles, timeline }) {   // liefert { chart,
   const sizeOf = (e) => (e.timed ? e.seconds : e.reps);            // Balkenlänge: Zeit bzw. Wiederholungen
   const maxReps = Math.max(...exercises.filter((e) => !e.timed).map(sizeOf), 1);
   const maxSeconds = Math.max(...exercises.filter((e) => e.timed).map(sizeOf), 1);
+  const barReadout = h("p", { class: "muted small", "aria-live": "polite" },
+    `${plural(sessionsTotal, "Training", "Trainings")} in diesem Zeitraum. Tippe auf das Diagramm für einzelne Werte.`);
   const chart = last ? null : h("section", { class: "analysis", "aria-label": "Verlauf" },
       h("h3", {}, perDay ? "Bewegtes Gewicht pro Tag" : "Bewegtes Gewicht pro Monat"),
       svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img",
           "aria-label": `Bewegtes Gewicht, höchster Wert ${volumeFormat.format(max)} kg` },
         svg("line", { class: "chart-grid", x1: left, x2: W - right, y1: H - bottom, y2: H - bottom }),
         label(`max. ${volumeFormat.format(max)} kg`, { x: left, y: 12, "text-anchor": "start" }),
-        bars),
-      h("p", { class: "muted small" }, `${plural(sessionsTotal, "Training", "Trainings")} in diesem Zeitraum.`));
+        marks, bars),
+      barReadout);
+  // Antippen: Datum, bewegtes Gewicht und Anzahl Trainings der gewählten Säule zeigen
+  if (chart) {
+    enableChartPick(chart.querySelector("svg"), W, timeline.map((_, i) => left + i * slot + slot / 2), marks, (i) => {
+      const t = timeline[i];
+      barReadout.textContent = `${perDay ? formatDay(t.key) : labelOf(t.key)}: ${volumeFormat.format(t.volume)} kg bewegt, ${plural(t.sessions, "Training", "Trainings")}`;
+    });
+  }
 
   const muscleView = h("section", { class: "analysis", "aria-label": "Muskelgruppen" },
     withInfo(h("h3", {}, "Anteil an den Wiederholungen"),
@@ -2242,7 +2285,11 @@ function buildProgressChart(history) {
 
   const best = points.reduce((a, b) => (b.value >= a.value ? b : a));
   const unit = useWeight ? "kg" : "Wdh.";
-  return h("section", { class: "progress", "aria-label": "Fortschritt" },
+  const bestText = `Bestwert: ${numberFormat.format(best.value)} ${unit} (${shortDay(best.key)})`;
+  const readout = h("p", { class: "muted small", "aria-live": "polite" }, bestText);
+  const dots = points.map((p, i) => svg("circle", { class: "chart-dot", cx: x(i), cy: y(p.value), r: 4 }));
+  const cursor = svg("line", { class: "chart-cursor", y1: top, y2: H - bottom, hidden: "" });
+  const section = h("section", { class: "progress", "aria-label": "Fortschritt" },
     h("h3", {}, useWeight ? "Fortschritt: bestes Gewicht pro Tag" : "Fortschritt: meiste Wiederholungen pro Tag"),
     svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img",
         "aria-label": `Bestwert ${numberFormat.format(best.value)} ${unit} am ${shortDay(best.key)}` },
@@ -2250,12 +2297,17 @@ function buildProgressChart(history) {
       svg("line", { class: "chart-grid", x1: left, x2: W - right, y1: y(low), y2: y(low) }),
       label(numberFormat.format(high), { x: left - 6, y: y(high) + 4, "text-anchor": "end" }),
       high === low ? null : label(numberFormat.format(low), { x: left - 6, y: y(low) + 4, "text-anchor": "end" }),
+      cursor,
       svg("polyline", { class: "chart-line", points: points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ") }),
-      points.map((p, i) => svg("circle", { class: "chart-dot", cx: x(i), cy: y(p.value), r: 4 })),
+      dots,
       label(shortDay(points[0].key), { x: left, y: H - 8, "text-anchor": "start" }),
       label(shortDay(points[points.length - 1].key), { x: W - right, y: H - 8, "text-anchor": "end" })),
-    h("p", { class: "muted small" }, `Bestwert: ${numberFormat.format(best.value)} ${unit} (${shortDay(best.key)})`),
+    readout,
     buildOneRmLine(history));
+  // Antippen: Wert des nächstgelegenen Tages zeigen
+  enableChartPick(section.querySelector("svg"), W, points.map((_, i) => x(i)), dots,
+    (i) => { readout.textContent = `${shortDay(points[i].key)}: ${numberFormat.format(points[i].value)} ${unit}`; }, cursor);
+  return section;
 }
 
 /** Zeile "Geschätztes 1RM" unter dem Fortschrittsdiagramm: aktueller Wert (bester Satz des letzten Trainingstags)

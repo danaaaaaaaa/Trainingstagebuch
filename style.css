@@ -708,3 +708,11 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 /* Bestenliste: Fußbereich (Legende, Name ändern, Abmelden) ganz unten auf der Seite */
 .board-page { display: flex; flex-direction: column; min-height: calc(100dvh - 110px); }
 .board-foot { margin-top: auto; padding-top: 28px; }
+
+/* ----- Diagramme antippbar: Wert wählen ----- */
+.chart.pickable { touch-action: pan-y; cursor: pointer; -webkit-user-select: none; user-select: none; }
+.chart-cursor { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; }
+.chart-cursor[hidden] { display: none; }
+.chart-dot.picked { stroke: var(--ink); stroke-width: 2; }
+.bar-slot { fill: transparent; }
+.bar-slot.picked { fill: var(--fill); }
