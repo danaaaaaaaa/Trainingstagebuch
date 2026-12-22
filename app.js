@@ -1284,6 +1284,8 @@ class Background {
   static THEMES = [
     { id: "default", name: "Standard" }, { id: "forest", name: "Wald" }, { id: "dusk", name: "Abend" },
     { id: "ember", name: "Glut" }, { id: "rose", name: "Rosé" }, { id: "graphite", name: "Graphit" },
+    { id: "red", name: "Rot" }, { id: "orange", name: "Orange" }, { id: "yellow", name: "Gelb" }, { id: "turquoise", name: "Türkis" },
+    { id: "blue", name: "Blau" }, { id: "violet", name: "Violett" }, { id: "brown", name: "Braun" },
   ];
 
   /** Gespeichertes Bild (Data-URL) oder null. */

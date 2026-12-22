@@ -740,6 +740,34 @@ html[data-bg="graphite"] {
   --wash-a: rgba(90, 95, 110, 0.8); --wash-b: rgba(130, 135, 150, 0.58); --wash-c: rgba(70, 80, 95, 0.65); --wash-d: rgba(160, 160, 170, 0.55);
   --tint-a: rgba(85, 90, 105, 0.49); --tint-b: rgba(60, 65, 80, 0.38);
 }
+html[data-bg="red"] {
+  --wash-a: rgba(225, 40, 45, 0.8); --wash-b: rgba(235, 90, 70, 0.58); --wash-c: rgba(190, 30, 60, 0.65); --wash-d: rgba(245, 150, 110, 0.55);
+  --tint-a: rgba(225, 45, 50, 0.49); --tint-b: rgba(190, 35, 65, 0.38);
+}
+html[data-bg="orange"] {
+  --wash-a: rgba(240, 125, 20, 0.8); --wash-b: rgba(245, 170, 50, 0.58); --wash-c: rgba(225, 95, 30, 0.65); --wash-d: rgba(250, 205, 90, 0.55);
+  --tint-a: rgba(240, 130, 25, 0.49); --tint-b: rgba(225, 95, 35, 0.38);
+}
+html[data-bg="yellow"] {
+  --wash-a: rgba(235, 190, 0, 0.8); --wash-b: rgba(245, 215, 60, 0.58); --wash-c: rgba(225, 160, 0, 0.65); --wash-d: rgba(250, 230, 120, 0.55);
+  --tint-a: rgba(235, 195, 10, 0.49); --tint-b: rgba(225, 165, 10, 0.38);
+}
+html[data-bg="turquoise"] {
+  --wash-a: rgba(0, 175, 180, 0.8); --wash-b: rgba(40, 200, 200, 0.58); --wash-c: rgba(0, 140, 170, 0.65); --wash-d: rgba(120, 220, 190, 0.55);
+  --tint-a: rgba(0, 170, 180, 0.49); --tint-b: rgba(0, 135, 165, 0.38);
+}
+html[data-bg="blue"] {
+  --wash-a: rgba(30, 100, 230, 0.8); --wash-b: rgba(60, 140, 240, 0.58); --wash-c: rgba(20, 70, 200, 0.65); --wash-d: rgba(110, 180, 245, 0.55);
+  --tint-a: rgba(35, 105, 230, 0.49); --tint-b: rgba(25, 75, 200, 0.38);
+}
+html[data-bg="violet"] {
+  --wash-a: rgba(140, 60, 220, 0.8); --wash-b: rgba(180, 90, 230, 0.58); --wash-c: rgba(110, 50, 200, 0.65); --wash-d: rgba(210, 140, 240, 0.55);
+  --tint-a: rgba(140, 65, 220, 0.49); --tint-b: rgba(110, 50, 200, 0.38);
+}
+html[data-bg="brown"] {
+  --wash-a: rgba(150, 95, 55, 0.8); --wash-b: rgba(185, 130, 80, 0.58); --wash-c: rgba(120, 75, 45, 0.65); --wash-d: rgba(215, 170, 120, 0.55);
+  --tint-a: rgba(150, 98, 58, 0.49); --tint-b: rgba(120, 78, 48, 0.38);
+}
 @media (prefers-color-scheme: dark) {
   html[data-bg="forest"] {
     --wash-a: rgba(20, 150, 90, 0.55); --wash-b: rgba(80, 170, 120, 0.4); --wash-c: rgba(0, 140, 130, 0.35); --wash-d: rgba(200, 200, 90, 0.28);
@@ -760,6 +788,34 @@ html[data-bg="graphite"] {
   html[data-bg="graphite"] {
     --wash-a: rgba(90, 95, 110, 0.55); --wash-b: rgba(130, 135, 150, 0.4); --wash-c: rgba(70, 80, 95, 0.35); --wash-d: rgba(160, 160, 170, 0.28);
     --tint-a: rgba(85, 90, 105, 0.46); --tint-b: rgba(60, 65, 80, 0.34);
+  }
+  html[data-bg="red"] {
+    --wash-a: rgba(225, 40, 45, 0.55); --wash-b: rgba(235, 90, 70, 0.4); --wash-c: rgba(190, 30, 60, 0.35); --wash-d: rgba(245, 150, 110, 0.28);
+    --tint-a: rgba(225, 45, 50, 0.46); --tint-b: rgba(190, 35, 65, 0.34);
+  }
+  html[data-bg="orange"] {
+    --wash-a: rgba(240, 125, 20, 0.55); --wash-b: rgba(245, 170, 50, 0.4); --wash-c: rgba(225, 95, 30, 0.35); --wash-d: rgba(250, 205, 90, 0.28);
+    --tint-a: rgba(240, 130, 25, 0.46); --tint-b: rgba(225, 95, 35, 0.34);
+  }
+  html[data-bg="yellow"] {
+    --wash-a: rgba(235, 190, 0, 0.55); --wash-b: rgba(245, 215, 60, 0.4); --wash-c: rgba(225, 160, 0, 0.35); --wash-d: rgba(250, 230, 120, 0.28);
+    --tint-a: rgba(235, 195, 10, 0.46); --tint-b: rgba(225, 165, 10, 0.34);
+  }
+  html[data-bg="turquoise"] {
+    --wash-a: rgba(0, 175, 180, 0.55); --wash-b: rgba(40, 200, 200, 0.4); --wash-c: rgba(0, 140, 170, 0.35); --wash-d: rgba(120, 220, 190, 0.28);
+    --tint-a: rgba(0, 170, 180, 0.46); --tint-b: rgba(0, 135, 165, 0.34);
+  }
+  html[data-bg="blue"] {
+    --wash-a: rgba(30, 100, 230, 0.55); --wash-b: rgba(60, 140, 240, 0.4); --wash-c: rgba(20, 70, 200, 0.35); --wash-d: rgba(110, 180, 245, 0.28);
+    --tint-a: rgba(35, 105, 230, 0.46); --tint-b: rgba(25, 75, 200, 0.34);
+  }
+  html[data-bg="violet"] {
+    --wash-a: rgba(140, 60, 220, 0.55); --wash-b: rgba(180, 90, 230, 0.4); --wash-c: rgba(110, 50, 200, 0.35); --wash-d: rgba(210, 140, 240, 0.28);
+    --tint-a: rgba(140, 65, 220, 0.46); --tint-b: rgba(110, 50, 200, 0.34);
+  }
+  html[data-bg="brown"] {
+    --wash-a: rgba(150, 95, 55, 0.55); --wash-b: rgba(185, 130, 80, 0.4); --wash-c: rgba(120, 75, 45, 0.35); --wash-d: rgba(215, 170, 120, 0.28);
+    --tint-a: rgba(150, 98, 58, 0.46); --tint-b: rgba(120, 78, 48, 0.34);
   }
 }
 
@@ -792,6 +848,13 @@ html[data-bg="image"] body::before {
 .bg-swatch[data-bg="ember"] { background: linear-gradient(135deg, #e55a28, #f2c15a); }
 .bg-swatch[data-bg="rose"] { background: linear-gradient(135deg, #e6508c, #f5b9a0); }
 .bg-swatch[data-bg="graphite"] { background: linear-gradient(135deg, #5a5f6e, #a8abb5); }
+.bg-swatch[data-bg="red"] { background: linear-gradient(135deg, #e0282d, #f08a6e); }
+.bg-swatch[data-bg="orange"] { background: linear-gradient(135deg, #f07d14, #f7c860); }
+.bg-swatch[data-bg="yellow"] { background: linear-gradient(135deg, #ebbe00, #f7e27a); }
+.bg-swatch[data-bg="turquoise"] { background: linear-gradient(135deg, #00afb4, #8fe3d6); }
+.bg-swatch[data-bg="blue"] { background: linear-gradient(135deg, #1e64e6, #7fb4f5); }
+.bg-swatch[data-bg="violet"] { background: linear-gradient(135deg, #8c3cdc, #cf9cf0); }
+.bg-swatch[data-bg="brown"] { background: linear-gradient(135deg, #96623a, #d7b085); }
 .bg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .bg-note { margin-top: 10px; }
 .bg-actions .btn.quiet { background: var(--fill); }
