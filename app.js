@@ -1254,7 +1254,7 @@ const beeper = new Beeper();
 /** Einstellungen dieses Geräts (localStorage). Fällt der Speicher aus, gelten sie bis zum Schließen der App. */
 class Settings {
   static KEY = "settings";
-  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default", bgX: 50, bgY: 50, bgZoom: 1, bgAspect: null, glass: 50 };
+  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default", bgX: 50, bgY: 50, bgZoom: 1, bgAspect: null, glass: 50, look: null };
   static _mem = null;
 
   static all() {
@@ -1305,6 +1305,8 @@ class Background {
     } else {
       for (const name of ["--bg-image", "--bg-size", "--bg-pos"]) root.style.removeProperty(name);
     }
+    Background.useCachedLook();
+    Background.schedule();
   }
 
   /** Seitenverhältnis (Breite / Höhe) des gespeicherten Bildes. Bei Bildern aus der ersten Version fehlt es:
@@ -1331,6 +1333,7 @@ class Background {
     return {
       size: wide ? `auto ${zoom * 100}%` : `${zoom * 100}% auto`,
       position: `${Settings.get("bgX")}% ${Settings.get("bgY")}%`,
+      width, height,                                              // tatsächliche Bildgröße in Pixeln
       overflowX: Math.max(0, width - boxW), overflowY: Math.max(0, height - boxH),
     };
   }
@@ -1366,7 +1369,7 @@ class Background {
   static applyGlass() {
     const level = Settings.get("glass");
     const root = document.documentElement;
-    const scheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const scheme = root.dataset.scheme || Background.deviceScheme();
     for (const [name, [r, g, b, alpha]] of Object.entries(Background.GLASS_BASE[scheme])) {
       if (level === 50) root.style.removeProperty(name);
       else root.style.setProperty(name, `rgba(${r}, ${g}, ${b}, ${Background.glassAlpha(alpha, level).toFixed(3)})`);
@@ -1376,6 +1379,168 @@ class Background {
   /** Transparenz-Stufe setzen (0–100) und sofort anzeigen. */
   static setGlass(level) {
     Settings.set("glass", Math.min(100, Math.max(0, Math.round(level))));
+    Background.applyGlass();
+    Background.schedule();
+  }
+
+  // ----- Automatische Lesbarkeit: Hell/Dunkel, Schleier und Nebentext passend zum Hintergrund -----
+  // Die App prüft den Kontrast zwischen Schrift und den hellsten/dunkelsten Stellen des Hintergrunds (unter den
+  // Glasflächen, mit der eingestellten Transparenz). Das Geräte-Schema wird bevorzugt; nur wenn der Kontrast
+  // darunter bleibt (unter 5 : 1), wechselt die App auf das andere Schema.
+
+  static MIN_CONTRAST = 5;                                      // Ziel (WCAG AA verlangt 4,5; etwas Reserve für Farbverläufe)
+  static _run = 0;                                              // schützt vor veralteten, asynchronen Berechnungen
+  static _timer = null;
+
+  /** Dunkles oder helles Schema des Geräts. */
+  static deviceScheme() { return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; }
+
+  /** Farbe aus "rgb(...)", "rgba(...)" oder "#rrggbb" als [r, g, b, a]. */
+  static parseColor(text) {
+    const value = String(text).trim();
+    if (value.startsWith("#")) {
+      const hex = value.length === 4 ? value.slice(1).replace(/./g, "$&$&") : value.slice(1);
+      return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)).concat(1);
+    }
+    if (!value) return [0, 0, 0, 0];                                               // Variable nicht gesetzt: völlig durchsichtig
+    const [r, g, b, a = 1] = (value.match(/[\d.]+/g) || [0, 0, 0]).map(Number);
+    return [r, g, b, a];
+  }
+
+  /** Relative Helligkeit (0 schwarz … 1 weiß) nach WCAG. */
+  static luminance([r, g, b]) {
+    const lin = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+
+  /** Kontrastverhältnis zweier Farben (1 … 21). */
+  static contrast(a, b) {
+    const [hi, lo] = [Background.luminance(a), Background.luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  /** Farbe top (mit Deckkraft) über bottom gelegt -> [r, g, b]. */
+  static over([r, g, b, a], bottom) { return [r, g, b].map((v, i) => v * a + bottom[i] * (1 - a)); }
+
+  /** Aktuelle CSS-Variable als Farbe lesen. */
+  static cssColor(name) { return Background.parseColor(getComputedStyle(document.documentElement).getPropertyValue(name)); }
+
+  /** Hellste und dunkelste Stelle des Hintergrunds (ohne Glas): bei Farbschemas aus den Farbvariablen,
+   *  bei eigenem Bild aus dem sichtbaren Bildausschnitt. Liefert eine Liste von [r, g, b]. */
+  static async backdropColors() {
+    if (document.documentElement.dataset.bg === "image") return Background.sampleImage();
+    const base = Background.cssColor("--bg").slice(0, 3);
+    const tintA = Background.over(Background.cssColor("--tint-a"), base), tintB = Background.over(Background.cssColor("--tint-b"), base);
+    const hasTint = Background.cssColor("--tint-a")[3] > 0;
+    const ground = hasTint ? tintA.map((v, i) => (v + tintB[i]) / 2) : base;      // Standard und Bild haben keinen Farbgrund
+    const colors = hasTint ? [tintA, tintB] : [base];
+    for (const name of ["--wash-a", "--wash-b", "--wash-c", "--wash-d"]) colors.push(Background.over(Background.cssColor(name), ground));
+    return colors;
+  }
+
+  /** Eigenes Bild: sichtbaren Ausschnitt klein nachzeichnen, die 4 % dunkelsten und hellsten Bildpunkte liefern. */
+  static async sampleImage() {
+    const data = Background.image();
+    if (!data) return [[128, 128, 128]];
+    if (Background._imgData !== data) {
+      const img = new Image();
+      await new Promise((resolve) => { img.onload = img.onerror = resolve; img.src = data; });
+      Background._img = img; Background._imgData = data;
+    }
+    const img = Background._img;
+    if (!img.naturalWidth) return [[128, 128, 128]];
+    const boxW = window.innerWidth, boxH = window.innerHeight;
+    const view = Background.layout(boxW, boxH, img.naturalWidth / img.naturalHeight, Settings.get("bgZoom"));
+    const f = 24 / boxW;                                                           // Probe: 24 Punkte breit
+    const canvas = document.createElement("canvas");
+    canvas.width = 24; canvas.height = Math.max(1, Math.round(boxH * f));
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, (boxW - view.width) * (Settings.get("bgX") / 100) * f, (boxH - view.height) * (Settings.get("bgY") / 100) * f,
+      view.width * f, view.height * f);
+    const pixels = [];
+    const raw = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < raw.length; i += 4) pixels.push([raw[i], raw[i + 1], raw[i + 2]]);
+    pixels.sort((p, q) => Background.luminance(p) - Background.luminance(q));
+    const at = (share) => pixels[Math.min(pixels.length - 1, Math.max(0, Math.round(share * (pixels.length - 1))))];
+    return [at(0.04), at(0.96)];
+  }
+
+  /** Bewertet ein Schema: Schleier (nur Bild) so wählen, dass der Kontrast reicht; liefert { scheme, veil, worst, surfaces }. */
+  static evaluate(scheme, colors) {
+    const root = document.documentElement;
+    root.dataset.scheme = scheme;
+    Background.applyGlass();                                                       // Glasfarben des Schemas (inkl. Transparenz)
+    const glass = Background.cssColor("--glass");
+    const ink = Background.cssColor("--ink");
+    const isImage = root.dataset.bg === "image";
+    const veilColor = scheme === "dark" ? [0, 0, 0] : [255, 255, 255];
+    // Text steht teils direkt auf dem Hintergrund (Überschriften), teils auf Glasflächen: beides prüfen
+    const surfaces = (alpha) => colors.flatMap((c) => {
+      const bare = Background.over([...veilColor, alpha], c);
+      return [bare, Background.over(glass, bare)];
+    });
+    const worstOf = (list) => Math.min(...list.map((s) => Background.contrast(ink, s)));
+    // Schleier: bei Bildern mindestens der bisherige Standard, bei Farbschemas nur wenn nötig; so lange verstärken, bis der Kontrast reicht
+    let veil = isImage ? (scheme === "dark" ? 0.42 : 0.22) : 0;
+    const target = Background.MIN_CONTRAST + (isImage ? 1 : 0);
+    while (veil < 0.8 && worstOf(surfaces(veil)) < target) veil += 0.05;
+    const list = surfaces(veil);
+    return { scheme, veil, worst: worstOf(list), surfaces: list };
+  }
+
+  /** Neuberechnung (kurz verzögert, damit z. B. Ziehen im Ausschnitt-Editor nicht jedes Mal rechnet). */
+  static schedule() {
+    clearTimeout(Background._timer);
+    Background._timer = setTimeout(() => Background.refresh().catch(() => {}), 60);
+  }
+
+  /** Hell/Dunkel, Schleier und Nebentext passend zum Hintergrund bestimmen und anwenden. */
+  static async refresh() {
+    const run = ++Background._run;
+    const root = document.documentElement;
+    const colors = await Background.backdropColors();
+    if (run !== Background._run) return;
+    const device = Background.deviceScheme();
+    let best = Background.evaluate(device, colors);
+    if (best.worst < Background.MIN_CONTRAST) {
+      const other = Background.evaluate(device === "dark" ? "light" : "dark", colors);
+      if (other.worst > best.worst) best = other;
+    }
+    root.dataset.scheme = best.scheme;
+    Background.applyGlass();
+    Background.setVeil(best.scheme, best.veil);
+    // Nebentext: bei zu wenig Kontrast schrittweise zur Schriftfarbe hin abdunkeln bzw. aufhellen
+    root.style.removeProperty("--muted");
+    const muted = Background.cssColor("--muted"), ink = Background.cssColor("--ink");
+    let mix = 0;
+    const mixed = (t) => muted.slice(0, 3).map((v, i) => Math.round(v + (ink[i] - v) * t));
+    while (mix < 1 && Math.min(...best.surfaces.map((s) => Background.contrast(mixed(mix), s))) < Background.MIN_CONTRAST) mix = Math.min(1, mix + 0.1);
+    if (mix > 0) root.style.setProperty("--muted", `rgb(${mixed(mix).join(", ")})`);
+    // Ergebnis merken: beim nächsten Start sofort ohne Aufblitzen anwenden
+    Settings.set("look", { key: Background.lookKey(), scheme: best.scheme, veil: best.veil, muted: mix > 0 ? root.style.getPropertyValue("--muted") : null });
+  }
+
+  /** Schleier über dem Hintergrund setzen: weiß im hellen, schwarz im dunklen Schema; ohne Stärke entfällt er
+   *  (bei einem Bild bleibt der Standard-Schleier aus style.css). */
+  static setVeil(scheme, alpha) {
+    const root = document.documentElement, v = scheme === "dark" ? 0 : 255;
+    if (alpha > 0) root.style.setProperty("--veil", `rgba(${v}, ${v}, ${v}, ${alpha.toFixed(2)})`);
+    else root.style.removeProperty("--veil");
+  }
+
+  /** Kennung der Einstellungen, von denen das Ergebnis abhängt (Hintergrund, Ausschnitt, Transparenz, Gerät). */
+  static lookKey() {
+    return [Settings.get("background"), Settings.get("bgX"), Settings.get("bgY"), Settings.get("bgZoom"), Settings.get("glass"),
+      Background.deviceScheme(), window.innerWidth > window.innerHeight].join("|");
+  }
+
+  /** Letztes Ergebnis sofort anwenden, falls die Einstellungen gleich geblieben sind; sonst Schema des Geräts. */
+  static useCachedLook() {
+    const root = document.documentElement, look = Settings.get("look");
+    const valid = look && look.key === Background.lookKey();
+    root.dataset.scheme = valid ? look.scheme : Background.deviceScheme();
+    Background.setVeil(root.dataset.scheme, valid ? look.veil : 0);
+    if (valid && look.muted) root.style.setProperty("--muted", look.muted); else root.style.removeProperty("--muted");
     Background.applyGlass();
   }
 
@@ -1419,9 +1584,8 @@ class Background {
   }
 }
 Background.apply();                                             // gleich beim Start, damit nichts aufblitzt
-Background.applyGlass();
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => Background.applyGlass());   // Hell/Dunkel-Wechsel des Geräts
-window.addEventListener("resize", () => { if (Settings.get("background") === "image") Background.apply(); });   // Drehen des Geräts: Ausschnitt neu berechnen
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => Background.apply());   // Hell/Dunkel-Wechsel des Geräts
+window.addEventListener("resize", () => { Background.apply(); });   // Drehen des Geräts: Ausschnitt und Kontrast neu berechnen
 
 /** Wählrad wie beim iPhone: nach oben wischen erhöht, nach unten wischen verringert den Wert.
  *  Auch per Antippen von Vorgänger/Nachfolger, Mausrad und Pfeiltasten bedienbar. Keine Tastatur nötig. */

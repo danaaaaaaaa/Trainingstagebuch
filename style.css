@@ -33,9 +33,9 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, Roboto, sans-serif;
 }
 
+/* Gerät dunkel und noch keine automatische Wahl (data-scheme fehlt): wie "dunkel" */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0b0e;
+  html:not([data-scheme]) { --bg: #0b0b0e;
     --surface: #1c1c1e;
     --ink: #f2f2f7;
     --muted: #a1a1a8;
@@ -55,15 +55,39 @@
     --bar: rgba(11, 11, 14, .5);
     --bar-ink: #f2f2f7;
     --rest: #ffb340;
-    --danger: #ff8a80;
-  }
+    --danger: #ff8a80; }
 }
+/* Dunkel, von der App gewählt (automatisch passend zum Hintergrund, siehe Background in app.js) */
+html[data-scheme="dark"] { --bg: #0b0b0e;
+    --surface: #1c1c1e;
+    --ink: #f2f2f7;
+    --muted: #a1a1a8;
+    --line: rgba(255, 255, 255, .14);
+    --fill: rgba(120, 120, 128, .26);
+    --glass: rgba(72, 74, 94, .38);
+    --glass-strong: rgba(52, 54, 70, .62);
+    --glass-line: rgba(255, 255, 255, .16);
+    --wash-a: rgba(40, 110, 230, .32);
+    --wash-b: rgba(50, 120, 190, .22);
+    --wash-c: rgba(0, 150, 140, .18);
+    --wash-d: rgba(200, 130, 60, .12);
+    --seg-active: #636366;
+    --shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 1px 2px rgba(0, 0, 0, .3), 0 14px 34px -14px rgba(0, 0, 0, .75);
+    --accent: #5a9cf0;
+    --on-accent: #04122b;
+    --bar: rgba(11, 11, 14, .5);
+    --bar-ink: #f2f2f7;
+    --rest: #ffb340;
+    --danger: #ff8a80; }
+
 
 /* ---------- 2. Grundlagen ---------- */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
 html { background: var(--bg); }
+html[data-scheme="light"] { color-scheme: light; }
+html[data-scheme="dark"] { color-scheme: dark; }
 body {
   margin: 0;
   color: var(--ink);
@@ -74,6 +98,7 @@ body {
 body::before {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
+    linear-gradient(var(--veil, transparent), var(--veil, transparent)),     /* Schleier für gute Lesbarkeit (von der App gesetzt) */
     radial-gradient(75% 38% at 5% 6%, var(--wash-a), transparent 72%),
     radial-gradient(65% 36% at 100% 34%, var(--wash-b), transparent 72%),
     radial-gradient(75% 38% at 0% 70%, var(--wash-c), transparent 72%),
@@ -431,9 +456,13 @@ select { font: inherit; padding: 10px 12px; border: 0; border-radius: 12px; back
 .data .home-actions { grid-template-columns: 1fr; }
 
 /* Hinweistext (z. B. "Sicherung fällig"): im Dunkelmodus heller für guten Kontrast */
+/* Gerät dunkel und noch keine automatische Wahl (data-scheme fehlt): wie "dunkel" */
 @media (prefers-color-scheme: dark) {
-  .warn { color: #ffb347; }
+  html:not([data-scheme]) .warn { color: #ffb347; }
 }
+/* Dunkel, von der App gewählt (automatisch passend zum Hintergrund, siehe Background in app.js) */
+html[data-scheme="dark"] .warn { color: #ffb347; }
+
 
 /* Kein Zoom durch Doppeltippen; schnelles Mehrfachtippen auf + und − wird nicht als Textauswahl gewertet */
 * { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
@@ -768,60 +797,64 @@ html[data-bg="brown"] {
   --wash-a: rgba(150, 95, 55, 0.8); --wash-b: rgba(185, 130, 80, 0.58); --wash-c: rgba(120, 75, 45, 0.65); --wash-d: rgba(215, 170, 120, 0.55);
   --tint-a: rgba(150, 98, 58, 0.49); --tint-b: rgba(120, 78, 48, 0.38);
 }
+/* Gerät dunkel und noch keine automatische Wahl (data-scheme fehlt): wie "dunkel" */
 @media (prefers-color-scheme: dark) {
-  html[data-bg="forest"] {
-    --wash-a: rgba(20, 150, 90, 0.55); --wash-b: rgba(80, 170, 120, 0.4); --wash-c: rgba(0, 140, 130, 0.35); --wash-d: rgba(200, 200, 90, 0.28);
-    --tint-a: rgba(30, 150, 95, 0.46); --tint-b: rgba(0, 125, 120, 0.34);
-  }
-  html[data-bg="dusk"] {
-    --wash-a: rgba(110, 70, 220, 0.55); --wash-b: rgba(170, 90, 200, 0.4); --wash-c: rgba(60, 90, 220, 0.35); --wash-d: rgba(240, 140, 170, 0.28);
-    --tint-a: rgba(105, 70, 215, 0.46); --tint-b: rgba(190, 80, 160, 0.34);
-  }
-  html[data-bg="ember"] {
-    --wash-a: rgba(230, 90, 40, 0.55); --wash-b: rgba(230, 140, 60, 0.4); --wash-c: rgba(200, 60, 80, 0.35); --wash-d: rgba(240, 200, 90, 0.28);
-    --tint-a: rgba(230, 95, 40, 0.46); --tint-b: rgba(215, 60, 75, 0.34);
-  }
-  html[data-bg="rose"] {
-    --wash-a: rgba(230, 80, 140, 0.55); --wash-b: rgba(240, 130, 170, 0.4); --wash-c: rgba(170, 80, 200, 0.35); --wash-d: rgba(250, 190, 150, 0.28);
-    --tint-a: rgba(230, 80, 140, 0.46); --tint-b: rgba(190, 80, 190, 0.34);
-  }
-  html[data-bg="graphite"] {
-    --wash-a: rgba(90, 95, 110, 0.55); --wash-b: rgba(130, 135, 150, 0.4); --wash-c: rgba(70, 80, 95, 0.35); --wash-d: rgba(160, 160, 170, 0.28);
-    --tint-a: rgba(85, 90, 105, 0.46); --tint-b: rgba(60, 65, 80, 0.34);
-  }
-  html[data-bg="red"] {
-    --wash-a: rgba(225, 40, 45, 0.55); --wash-b: rgba(235, 90, 70, 0.4); --wash-c: rgba(190, 30, 60, 0.35); --wash-d: rgba(245, 150, 110, 0.28);
-    --tint-a: rgba(225, 45, 50, 0.46); --tint-b: rgba(190, 35, 65, 0.34);
-  }
-  html[data-bg="orange"] {
-    --wash-a: rgba(240, 125, 20, 0.55); --wash-b: rgba(245, 170, 50, 0.4); --wash-c: rgba(225, 95, 30, 0.35); --wash-d: rgba(250, 205, 90, 0.28);
-    --tint-a: rgba(240, 130, 25, 0.46); --tint-b: rgba(225, 95, 35, 0.34);
-  }
-  html[data-bg="yellow"] {
-    --wash-a: rgba(235, 190, 0, 0.55); --wash-b: rgba(245, 215, 60, 0.4); --wash-c: rgba(225, 160, 0, 0.35); --wash-d: rgba(250, 230, 120, 0.28);
-    --tint-a: rgba(235, 195, 10, 0.46); --tint-b: rgba(225, 165, 10, 0.34);
-  }
-  html[data-bg="turquoise"] {
-    --wash-a: rgba(0, 175, 180, 0.55); --wash-b: rgba(40, 200, 200, 0.4); --wash-c: rgba(0, 140, 170, 0.35); --wash-d: rgba(120, 220, 190, 0.28);
-    --tint-a: rgba(0, 170, 180, 0.46); --tint-b: rgba(0, 135, 165, 0.34);
-  }
-  html[data-bg="blue"] {
-    --wash-a: rgba(30, 100, 230, 0.55); --wash-b: rgba(60, 140, 240, 0.4); --wash-c: rgba(20, 70, 200, 0.35); --wash-d: rgba(110, 180, 245, 0.28);
-    --tint-a: rgba(35, 105, 230, 0.46); --tint-b: rgba(25, 75, 200, 0.34);
-  }
-  html[data-bg="violet"] {
-    --wash-a: rgba(140, 60, 220, 0.55); --wash-b: rgba(180, 90, 230, 0.4); --wash-c: rgba(110, 50, 200, 0.35); --wash-d: rgba(210, 140, 240, 0.28);
-    --tint-a: rgba(140, 65, 220, 0.46); --tint-b: rgba(110, 50, 200, 0.34);
-  }
-  html[data-bg="brown"] {
-    --wash-a: rgba(150, 95, 55, 0.55); --wash-b: rgba(185, 130, 80, 0.4); --wash-c: rgba(120, 75, 45, 0.35); --wash-d: rgba(215, 170, 120, 0.28);
-    --tint-a: rgba(150, 98, 58, 0.46); --tint-b: rgba(120, 78, 48, 0.34);
-  }
+  html:not([data-scheme])[data-bg="forest"] { --wash-a: rgba(20, 150, 90, 0.55); --wash-b: rgba(80, 170, 120, 0.4); --wash-c: rgba(0, 140, 130, 0.35); --wash-d: rgba(200, 200, 90, 0.28);
+    --tint-a: rgba(30, 150, 95, 0.46); --tint-b: rgba(0, 125, 120, 0.34); }
+  html:not([data-scheme])[data-bg="dusk"] { --wash-a: rgba(110, 70, 220, 0.55); --wash-b: rgba(170, 90, 200, 0.4); --wash-c: rgba(60, 90, 220, 0.35); --wash-d: rgba(240, 140, 170, 0.28);
+    --tint-a: rgba(105, 70, 215, 0.46); --tint-b: rgba(190, 80, 160, 0.34); }
+  html:not([data-scheme])[data-bg="ember"] { --wash-a: rgba(230, 90, 40, 0.55); --wash-b: rgba(230, 140, 60, 0.4); --wash-c: rgba(200, 60, 80, 0.35); --wash-d: rgba(240, 200, 90, 0.28);
+    --tint-a: rgba(230, 95, 40, 0.46); --tint-b: rgba(215, 60, 75, 0.34); }
+  html:not([data-scheme])[data-bg="rose"] { --wash-a: rgba(230, 80, 140, 0.55); --wash-b: rgba(240, 130, 170, 0.4); --wash-c: rgba(170, 80, 200, 0.35); --wash-d: rgba(250, 190, 150, 0.28);
+    --tint-a: rgba(230, 80, 140, 0.46); --tint-b: rgba(190, 80, 190, 0.34); }
+  html:not([data-scheme])[data-bg="graphite"] { --wash-a: rgba(90, 95, 110, 0.55); --wash-b: rgba(130, 135, 150, 0.4); --wash-c: rgba(70, 80, 95, 0.35); --wash-d: rgba(160, 160, 170, 0.28);
+    --tint-a: rgba(85, 90, 105, 0.46); --tint-b: rgba(60, 65, 80, 0.34); }
+  html:not([data-scheme])[data-bg="red"] { --wash-a: rgba(225, 40, 45, 0.55); --wash-b: rgba(235, 90, 70, 0.4); --wash-c: rgba(190, 30, 60, 0.35); --wash-d: rgba(245, 150, 110, 0.28);
+    --tint-a: rgba(225, 45, 50, 0.46); --tint-b: rgba(190, 35, 65, 0.34); }
+  html:not([data-scheme])[data-bg="orange"] { --wash-a: rgba(240, 125, 20, 0.55); --wash-b: rgba(245, 170, 50, 0.4); --wash-c: rgba(225, 95, 30, 0.35); --wash-d: rgba(250, 205, 90, 0.28);
+    --tint-a: rgba(240, 130, 25, 0.46); --tint-b: rgba(225, 95, 35, 0.34); }
+  html:not([data-scheme])[data-bg="yellow"] { --wash-a: rgba(235, 190, 0, 0.55); --wash-b: rgba(245, 215, 60, 0.4); --wash-c: rgba(225, 160, 0, 0.35); --wash-d: rgba(250, 230, 120, 0.28);
+    --tint-a: rgba(235, 195, 10, 0.46); --tint-b: rgba(225, 165, 10, 0.34); }
+  html:not([data-scheme])[data-bg="turquoise"] { --wash-a: rgba(0, 175, 180, 0.55); --wash-b: rgba(40, 200, 200, 0.4); --wash-c: rgba(0, 140, 170, 0.35); --wash-d: rgba(120, 220, 190, 0.28);
+    --tint-a: rgba(0, 170, 180, 0.46); --tint-b: rgba(0, 135, 165, 0.34); }
+  html:not([data-scheme])[data-bg="blue"] { --wash-a: rgba(30, 100, 230, 0.55); --wash-b: rgba(60, 140, 240, 0.4); --wash-c: rgba(20, 70, 200, 0.35); --wash-d: rgba(110, 180, 245, 0.28);
+    --tint-a: rgba(35, 105, 230, 0.46); --tint-b: rgba(25, 75, 200, 0.34); }
+  html:not([data-scheme])[data-bg="violet"] { --wash-a: rgba(140, 60, 220, 0.55); --wash-b: rgba(180, 90, 230, 0.4); --wash-c: rgba(110, 50, 200, 0.35); --wash-d: rgba(210, 140, 240, 0.28);
+    --tint-a: rgba(140, 65, 220, 0.46); --tint-b: rgba(110, 50, 200, 0.34); }
+  html:not([data-scheme])[data-bg="brown"] { --wash-a: rgba(150, 95, 55, 0.55); --wash-b: rgba(185, 130, 80, 0.4); --wash-c: rgba(120, 75, 45, 0.35); --wash-d: rgba(215, 170, 120, 0.28);
+    --tint-a: rgba(150, 98, 58, 0.46); --tint-b: rgba(120, 78, 48, 0.34); }
 }
+/* Dunkel, von der App gewählt (automatisch passend zum Hintergrund, siehe Background in app.js) */
+html[data-scheme="dark"][data-bg="forest"] { --wash-a: rgba(20, 150, 90, 0.55); --wash-b: rgba(80, 170, 120, 0.4); --wash-c: rgba(0, 140, 130, 0.35); --wash-d: rgba(200, 200, 90, 0.28);
+    --tint-a: rgba(30, 150, 95, 0.46); --tint-b: rgba(0, 125, 120, 0.34); }
+html[data-scheme="dark"][data-bg="dusk"] { --wash-a: rgba(110, 70, 220, 0.55); --wash-b: rgba(170, 90, 200, 0.4); --wash-c: rgba(60, 90, 220, 0.35); --wash-d: rgba(240, 140, 170, 0.28);
+    --tint-a: rgba(105, 70, 215, 0.46); --tint-b: rgba(190, 80, 160, 0.34); }
+html[data-scheme="dark"][data-bg="ember"] { --wash-a: rgba(230, 90, 40, 0.55); --wash-b: rgba(230, 140, 60, 0.4); --wash-c: rgba(200, 60, 80, 0.35); --wash-d: rgba(240, 200, 90, 0.28);
+    --tint-a: rgba(230, 95, 40, 0.46); --tint-b: rgba(215, 60, 75, 0.34); }
+html[data-scheme="dark"][data-bg="rose"] { --wash-a: rgba(230, 80, 140, 0.55); --wash-b: rgba(240, 130, 170, 0.4); --wash-c: rgba(170, 80, 200, 0.35); --wash-d: rgba(250, 190, 150, 0.28);
+    --tint-a: rgba(230, 80, 140, 0.46); --tint-b: rgba(190, 80, 190, 0.34); }
+html[data-scheme="dark"][data-bg="graphite"] { --wash-a: rgba(90, 95, 110, 0.55); --wash-b: rgba(130, 135, 150, 0.4); --wash-c: rgba(70, 80, 95, 0.35); --wash-d: rgba(160, 160, 170, 0.28);
+    --tint-a: rgba(85, 90, 105, 0.46); --tint-b: rgba(60, 65, 80, 0.34); }
+html[data-scheme="dark"][data-bg="red"] { --wash-a: rgba(225, 40, 45, 0.55); --wash-b: rgba(235, 90, 70, 0.4); --wash-c: rgba(190, 30, 60, 0.35); --wash-d: rgba(245, 150, 110, 0.28);
+    --tint-a: rgba(225, 45, 50, 0.46); --tint-b: rgba(190, 35, 65, 0.34); }
+html[data-scheme="dark"][data-bg="orange"] { --wash-a: rgba(240, 125, 20, 0.55); --wash-b: rgba(245, 170, 50, 0.4); --wash-c: rgba(225, 95, 30, 0.35); --wash-d: rgba(250, 205, 90, 0.28);
+    --tint-a: rgba(240, 130, 25, 0.46); --tint-b: rgba(225, 95, 35, 0.34); }
+html[data-scheme="dark"][data-bg="yellow"] { --wash-a: rgba(235, 190, 0, 0.55); --wash-b: rgba(245, 215, 60, 0.4); --wash-c: rgba(225, 160, 0, 0.35); --wash-d: rgba(250, 230, 120, 0.28);
+    --tint-a: rgba(235, 195, 10, 0.46); --tint-b: rgba(225, 165, 10, 0.34); }
+html[data-scheme="dark"][data-bg="turquoise"] { --wash-a: rgba(0, 175, 180, 0.55); --wash-b: rgba(40, 200, 200, 0.4); --wash-c: rgba(0, 140, 170, 0.35); --wash-d: rgba(120, 220, 190, 0.28);
+    --tint-a: rgba(0, 170, 180, 0.46); --tint-b: rgba(0, 135, 165, 0.34); }
+html[data-scheme="dark"][data-bg="blue"] { --wash-a: rgba(30, 100, 230, 0.55); --wash-b: rgba(60, 140, 240, 0.4); --wash-c: rgba(20, 70, 200, 0.35); --wash-d: rgba(110, 180, 245, 0.28);
+    --tint-a: rgba(35, 105, 230, 0.46); --tint-b: rgba(25, 75, 200, 0.34); }
+html[data-scheme="dark"][data-bg="violet"] { --wash-a: rgba(140, 60, 220, 0.55); --wash-b: rgba(180, 90, 230, 0.4); --wash-c: rgba(110, 50, 200, 0.35); --wash-d: rgba(210, 140, 240, 0.28);
+    --tint-a: rgba(140, 65, 220, 0.46); --tint-b: rgba(110, 50, 200, 0.34); }
+html[data-scheme="dark"][data-bg="brown"] { --wash-a: rgba(150, 95, 55, 0.55); --wash-b: rgba(185, 130, 80, 0.4); --wash-c: rgba(120, 75, 45, 0.35); --wash-d: rgba(215, 170, 120, 0.28);
+    --tint-a: rgba(150, 98, 58, 0.46); --tint-b: rgba(120, 78, 48, 0.34); }
+
 
 /* Farbschema aktiv: durchgehende Farbe unter den Farbflächen */
 html[data-bg]:not([data-bg="default"]):not([data-bg="image"]) body::before {
   background:
+    linear-gradient(var(--veil, transparent), var(--veil, transparent)),
     radial-gradient(75% 38% at 5% 6%, var(--wash-a), transparent 72%),
     radial-gradient(65% 36% at 100% 34%, var(--wash-b), transparent 72%),
     radial-gradient(75% 38% at 0% 70%, var(--wash-c), transparent 72%),
@@ -831,7 +864,13 @@ html[data-bg]:not([data-bg="default"]):not([data-bg="image"]) body::before {
 
 /* Eigenes Bild: statt der Farbflächen; ein heller bzw. dunkler Schleier hält Text und Glasflächen gut lesbar */
 html[data-bg="image"] { --veil: rgba(255, 255, 255, .22); }
-@media (prefers-color-scheme: dark) { html[data-bg="image"] { --veil: rgba(0, 0, 0, .42); } }
+/* Gerät dunkel und noch keine automatische Wahl (data-scheme fehlt): wie "dunkel" */
+@media (prefers-color-scheme: dark) {
+  html:not([data-scheme])[data-bg="image"] { --veil: rgba(0, 0, 0, .42); }
+}
+/* Dunkel, von der App gewählt (automatisch passend zum Hintergrund, siehe Background in app.js) */
+html[data-scheme="dark"][data-bg="image"] { --veil: rgba(0, 0, 0, .42); }
+
 html[data-bg="image"] body::before {
   background: linear-gradient(var(--veil), var(--veil)), var(--bg-image) var(--bg-pos, 50% 50%) / var(--bg-size, cover) no-repeat;
 }
