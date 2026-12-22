@@ -777,7 +777,7 @@ html[data-bg]:not([data-bg="default"]):not([data-bg="image"]) body::before {
 html[data-bg="image"] { --veil: rgba(255, 255, 255, .22); }
 @media (prefers-color-scheme: dark) { html[data-bg="image"] { --veil: rgba(0, 0, 0, .42); } }
 html[data-bg="image"] body::before {
-  background: linear-gradient(var(--veil), var(--veil)), var(--bg-image) center / cover no-repeat;
+  background: linear-gradient(var(--veil), var(--veil)), var(--bg-image) var(--bg-pos, 50% 50%) / var(--bg-size, cover) no-repeat;
 }
 
 /* Auswahl in den Einstellungen */
@@ -795,3 +795,11 @@ html[data-bg="image"] body::before {
 .bg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .bg-note { margin-top: 10px; }
 .bg-actions .btn.quiet { background: var(--fill); }
+
+/* Ausschnitt-Editor für das eigene Bild */
+.bg-crop-editor { display: flex; gap: 16px; align-items: center; margin-top: 14px; }
+.bg-crop-editor[hidden] { display: none; }
+.bg-crop { flex: none; width: 150px; border-radius: 16px; border: 2px solid var(--line); background-repeat: no-repeat; touch-action: none; cursor: grab; }
+.bg-crop-controls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.bg-crop-controls input[type="range"] { width: 100%; }
+.bg-crop-controls .btn.quiet { background: var(--fill); }

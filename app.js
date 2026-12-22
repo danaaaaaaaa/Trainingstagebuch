@@ -1254,7 +1254,7 @@ const beeper = new Beeper();
 /** Einstellungen dieses Geräts (localStorage). Fällt der Speicher aus, gelten sie bis zum Schließen der App. */
 class Settings {
   static KEY = "settings";
-  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default" };
+  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default", bgX: 50, bgY: 50, bgZoom: 1, bgAspect: null };
   static _mem = null;
 
   static all() {
@@ -1297,8 +1297,55 @@ class Background {
     const image = mode === "image" ? Background.image() : null;
     const root = document.documentElement;
     root.dataset.bg = image ? "image" : (Background.THEMES.some((t) => t.id === mode) ? mode : "default");
-    if (image) root.style.setProperty("--bg-image", `url("${image}")`);
-    else root.style.removeProperty("--bg-image");
+    if (image) {
+      root.style.setProperty("--bg-image", `url("${image}")`);
+      Background.applyCrop(root.style, window.innerWidth, window.innerHeight);
+    } else {
+      for (const name of ["--bg-image", "--bg-size", "--bg-pos"]) root.style.removeProperty(name);
+    }
+  }
+
+  /** Seitenverhältnis (Breite / Höhe) des gespeicherten Bildes. Bei Bildern aus der ersten Version fehlt es:
+   *  dann wird es einmal aus dem Bild gelesen und der Hintergrund danach neu angewendet. */
+  static aspect() {
+    const known = Settings.get("bgAspect");
+    if (known) return known;
+    const data = Background.image();
+    if (data) {
+      const img = new Image();
+      img.onload = () => { Settings.set("bgAspect", img.naturalWidth / img.naturalHeight); Background.apply(); };
+      img.src = data;
+    }
+    return 1;
+  }
+
+  /** Größe und Verschiebung des Bildes für eine Fläche von boxW × boxH (Pixel, nur das Verhältnis zählt).
+   *  Zoom 1 = Bild füllt die Fläche gerade aus ("cover"); größerer Zoom vergrößert den Ausschnitt-Bereich.
+   *  Liefert die CSS-Werte und den überstehenden Rand in Pixeln (so weit lässt sich das Bild verschieben). */
+  static layout(boxW, boxH, aspect, zoom) {
+    const wide = aspect > boxW / boxH;                             // Bild breiter als die Fläche: Höhe passt, Seiten werden beschnitten
+    const width = (wide ? boxH * aspect : boxW) * zoom;
+    const height = (wide ? boxH : boxW / aspect) * zoom;
+    return {
+      size: wide ? `auto ${zoom * 100}%` : `${zoom * 100}% auto`,
+      position: `${Settings.get("bgX")}% ${Settings.get("bgY")}%`,
+      overflowX: Math.max(0, width - boxW), overflowY: Math.max(0, height - boxH),
+    };
+  }
+
+  /** Setzt die CSS-Variablen für Größe und Position des Bildes an einem Element. */
+  static applyCrop(style, boxW, boxH) {
+    const view = Background.layout(boxW, boxH, Background.aspect(), Settings.get("bgZoom"));
+    style.setProperty("--bg-size", view.size);
+    style.setProperty("--bg-pos", view.position);
+  }
+
+  /** Ausschnitt ändern (Anteil 0–100 je Richtung, Zoom 1–3) und sofort anzeigen. */
+  static setCrop({ x = Settings.get("bgX"), y = Settings.get("bgY"), zoom = Settings.get("bgZoom") }) {
+    Settings.set("bgX", Math.min(100, Math.max(0, x)));
+    Settings.set("bgY", Math.min(100, Math.max(0, y)));
+    Settings.set("bgZoom", Math.min(3, Math.max(1, zoom)));
+    Background.apply();
   }
 
   /** Farbschema oder Standard wählen. */
@@ -1326,6 +1373,8 @@ class Background {
       const data = canvas.toDataURL("image/jpeg", 0.82);
       try { localStorage.setItem(Background.IMAGE_KEY, data); }
       catch { throw new AppError("Das Bild ist zu groß zum Speichern.", 507); }
+      Settings.set("bgAspect", canvas.width / canvas.height);
+      Settings.set("bgX", 50); Settings.set("bgY", 50); Settings.set("bgZoom", 1);       // neuer Ausschnitt: mittig, ohne Zoom
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -1339,6 +1388,7 @@ class Background {
   }
 }
 Background.apply();                                             // gleich beim Start, damit nichts aufblitzt
+window.addEventListener("resize", () => { if (Settings.get("background") === "image") Background.apply(); });   // Drehen des Geräts: Ausschnitt neu berechnen
 
 /** Wählrad wie beim iPhone: nach oben wischen erhöht, nach unten wischen verringert den Wert.
  *  Auch per Antippen von Vorgänger/Nachfolger, Mausrad und Pfeiltasten bedienbar. Keine Tastatur nötig. */
@@ -2926,6 +2976,52 @@ function switchRow(title, hint, checked, onChange) {
 }
 
 /** Lautstärke der Timer-Töne mit Testton. */
+/** Ausschnitt des eigenen Bildes einstellen: Vorschau im Format des Bildschirms. Mit dem Finger verschieben,
+ *  Regler zum Vergrößern. Die Änderung wirkt sofort auch auf den echten Hintergrund. */
+function buildCropEditor() {
+  const WIDTH = 150;                                                    // Breite der Vorschau in Pixeln
+  const height = Math.round(WIDTH * window.innerHeight / window.innerWidth);
+  const frame = h("div", { class: "bg-crop", role: "img", "aria-label": "Vorschau: Bild verschieben" });
+  frame.style.height = `${height}px`;
+  frame.style.backgroundImage = `url("${Background.image()}")`;
+
+  const refresh = () => {                                               // Vorschau wie der echte Hintergrund zeichnen
+    const view = Background.layout(WIDTH, height, Background.aspect(), Settings.get("bgZoom"));
+    frame.style.backgroundSize = view.size;
+    frame.style.backgroundPosition = view.position;
+    return view;
+  };
+  refresh();
+
+  // Verschieben: das Bild folgt dem Finger (Ziehen nach rechts zeigt weiter links im Bild)
+  let start = null;
+  frame.addEventListener("pointerdown", (event) => {
+    frame.setPointerCapture(event.pointerId);
+    start = { x: event.clientX, y: event.clientY, posX: Settings.get("bgX"), posY: Settings.get("bgY"), view: refresh() };
+  });
+  frame.addEventListener("pointermove", (event) => {
+    if (!start) return;
+    const { view } = start;
+    Background.setCrop({
+      x: view.overflowX ? start.posX - ((event.clientX - start.x) / view.overflowX) * 100 : 50,
+      y: view.overflowY ? start.posY - ((event.clientY - start.y) / view.overflowY) * 100 : 50,
+    });
+    refresh();
+  });
+  for (const type of ["pointerup", "pointercancel"]) frame.addEventListener(type, () => { start = null; });
+
+  const zoom = h("input", { type: "range", min: 100, max: 300, step: 5, value: Math.round(Settings.get("bgZoom") * 100), "aria-label": "Zoom",
+    oninput: () => { Background.setCrop({ zoom: Number(zoom.value) / 100 }); refresh(); } });
+  const reset = h("button", { type: "button", class: "btn quiet", onclick: () => {
+    Background.setCrop({ x: 50, y: 50, zoom: 1 }); zoom.value = 100; refresh(); } }, "Zurücksetzen");
+
+  return h("div", { class: "bg-crop-editor", hidden: true },
+    frame,
+    h("div", { class: "bg-crop-controls" },
+      h("p", { class: "muted small" }, "Bild in der Vorschau verschieben, mit dem Regler vergrößern."),
+      zoom, reset));
+}
+
 /** Einstellungen: Hintergrund wählen (Farbschemas, eigenes Bild). Nach jeder Wahl wird die Seite neu gezeichnet. */
 function buildBackgroundSection() {
   const current = Settings.get("background");
@@ -2944,12 +3040,16 @@ function buildBackgroundSection() {
     return wrap;
   })() : null;
 
+  const crop = image && current === "image" ? buildCropEditor() : h("div", { hidden: true });
   return h("div", { class: "sheet bg-picker" },
     h("div", { class: "bg-swatches" }, Background.THEMES.map((t) => swatch(t.id, t.name)), mine),
     h("div", { class: "bg-actions" },
       h("button", { type: "button", class: "btn quiet", onclick: () => picker.click() }, image ? "Anderes Bild wählen" : "Eigenes Bild wählen"),
+      image && current === "image" ? h("button", { type: "button", class: "btn quiet", "aria-expanded": "false", onclick: (event) => {
+        const open = crop.hidden; crop.hidden = !open; event.currentTarget.setAttribute("aria-expanded", String(open)); } }, "Ausschnitt anpassen") : null,
       image ? h("button", { type: "button", class: "btn quiet", onclick: () => { Background.removeImage(); route(); } }, "Bild entfernen") : null,
       picker),
+    crop,
     h("p", { class: "muted small bg-note" }, "Die Wahl gilt nur auf diesem Gerät und ist nicht Teil der Sicherung."));
 }
 
