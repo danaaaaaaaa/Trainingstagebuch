@@ -866,3 +866,10 @@ html[data-bg="image"] body::before {
 .bg-crop-controls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .bg-crop-controls input[type="range"] { width: 100%; }
 .bg-crop-controls .btn.quiet { background: var(--fill); }
+
+/* Transparenz-Regler */
+.glass-picker { padding: 14px 16px; }
+.glass-row { display: flex; align-items: center; gap: 12px; }
+.glass-row input[type="range"] { flex: 1; min-width: 0; }
+.glass-picker .bg-actions { margin-top: 12px; }
+.glass-picker .btn.quiet { background: var(--fill); }

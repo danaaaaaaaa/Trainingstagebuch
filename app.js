@@ -1254,7 +1254,7 @@ const beeper = new Beeper();
 /** Einstellungen dieses Geräts (localStorage). Fällt der Speicher aus, gelten sie bis zum Schließen der App. */
 class Settings {
   static KEY = "settings";
-  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default", bgX: 50, bgY: 50, bgZoom: 1, bgAspect: null };
+  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default", bgX: 50, bgY: 50, bgZoom: 1, bgAspect: null, glass: 50 };
   static _mem = null;
 
   static all() {
@@ -1350,6 +1350,35 @@ class Background {
     Background.apply();
   }
 
+  // ----- Transparenz der Glasflächen (Karten, Listen, obere Leiste) -----
+  // Basiswerte wie in style.css; bei Regler 50 bleibt alles unverändert (Standard).
+  static GLASS_BASE = {
+    light: { "--glass": [255, 255, 255, .34], "--glass-strong": [255, 255, 255, .66], "--bar": [242, 242, 247, .55] },
+    dark: { "--glass": [72, 74, 94, .38], "--glass-strong": [52, 54, 70, .62], "--bar": [11, 11, 14, .5] },
+  };
+
+  /** Regler 0–100 -> Deckkraft: 50 = Standard, darunter durchsichtiger (bis fast klar), darüber deckender (bis 100 % = voll deckend). */
+  static glassAlpha(base, level) {
+    return level <= 50 ? Math.max(0.04, base * (level / 50)) : base + (1 - base) * ((level - 50) / 50);
+  }
+
+  /** Transparenz anwenden: überschreibt die Glasfarben am <html>-Element; bei 50 wieder die Werte aus style.css. */
+  static applyGlass() {
+    const level = Settings.get("glass");
+    const root = document.documentElement;
+    const scheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    for (const [name, [r, g, b, alpha]] of Object.entries(Background.GLASS_BASE[scheme])) {
+      if (level === 50) root.style.removeProperty(name);
+      else root.style.setProperty(name, `rgba(${r}, ${g}, ${b}, ${Background.glassAlpha(alpha, level).toFixed(3)})`);
+    }
+  }
+
+  /** Transparenz-Stufe setzen (0–100) und sofort anzeigen. */
+  static setGlass(level) {
+    Settings.set("glass", Math.min(100, Math.max(0, Math.round(level))));
+    Background.applyGlass();
+  }
+
   /** Farbschema oder Standard wählen. */
   static choose(id) {
     Settings.set("background", id);
@@ -1390,6 +1419,8 @@ class Background {
   }
 }
 Background.apply();                                             // gleich beim Start, damit nichts aufblitzt
+Background.applyGlass();
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => Background.applyGlass());   // Hell/Dunkel-Wechsel des Geräts
 window.addEventListener("resize", () => { if (Settings.get("background") === "image") Background.apply(); });   // Drehen des Geräts: Ausschnitt neu berechnen
 
 /** Wählrad wie beim iPhone: nach oben wischen erhöht, nach unten wischen verringert den Wert.
@@ -3024,6 +3055,16 @@ function buildCropEditor() {
       zoom, reset));
 }
 
+/** Einstellungen: Regler für die Transparenz der Glasflächen (wie "Transparenz" bei Apple: von klar bis deckend). */
+function buildGlassSection() {
+  const slider = h("input", { type: "range", min: 0, max: 100, step: 1, value: Settings.get("glass"), "aria-label": "Transparenz",
+    oninput: () => Background.setGlass(Number(slider.value)) });
+  const reset = h("button", { type: "button", class: "btn quiet", onclick: () => { Background.setGlass(50); slider.value = 50; } }, "Standard");
+  return h("div", { class: "sheet glass-picker" },
+    h("div", { class: "glass-row" }, h("span", { class: "muted small" }, "Klar"), slider, h("span", { class: "muted small" }, "Deckend")),
+    h("div", { class: "bg-actions" }, reset));
+}
+
 /** Einstellungen: Hintergrund wählen (Farbschemas, eigenes Bild). Nach jeder Wahl wird die Seite neu gezeichnet. */
 function buildBackgroundSection() {
   const current = Settings.get("background");
@@ -3127,6 +3168,9 @@ async function renderSettings() {
 
     h("h2", {}, "Hintergrund"),
     buildBackgroundSection(),
+
+    h("h2", {}, "Transparenz"),
+    buildGlassSection(),
 
     h("h2", {}, "Sicherung"),
     buildDataSection(),
