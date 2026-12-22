@@ -716,3 +716,40 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .chart-dot.picked { stroke: var(--ink); stroke-width: 2; }
 .bar-slot { fill: transparent; }
 .bar-slot.picked { fill: var(--fill); }
+
+/* ----- Hintergrund: Farbschemas und eigenes Bild (Auswahl in den Einstellungen, Attribut data-bg am <html>) ----- */
+html[data-bg="forest"] { --wash-a: rgba(20,150,90, 0.27); --wash-b: rgba(80,170,120, 0.17); --wash-c: rgba(0,140,130, 0.2); --wash-d: rgba(200,200,90, 0.17); }
+html[data-bg="dusk"] { --wash-a: rgba(110,70,220, 0.27); --wash-b: rgba(170,90,200, 0.17); --wash-c: rgba(60,90,220, 0.2); --wash-d: rgba(240,140,170, 0.17); }
+html[data-bg="ember"] { --wash-a: rgba(230,90,40, 0.27); --wash-b: rgba(230,140,60, 0.17); --wash-c: rgba(200,60,80, 0.2); --wash-d: rgba(240,200,90, 0.17); }
+html[data-bg="rose"] { --wash-a: rgba(230,80,140, 0.27); --wash-b: rgba(240,130,170, 0.17); --wash-c: rgba(170,80,200, 0.2); --wash-d: rgba(250,190,150, 0.17); }
+html[data-bg="graphite"] { --wash-a: rgba(90,95,110, 0.27); --wash-b: rgba(130,135,150, 0.17); --wash-c: rgba(70,80,95, 0.2); --wash-d: rgba(160,160,170, 0.17); }
+@media (prefers-color-scheme: dark) {
+  html[data-bg="forest"] { --wash-a: rgba(20,150,90, 0.32); --wash-b: rgba(80,170,120, 0.22); --wash-c: rgba(0,140,130, 0.18); --wash-d: rgba(200,200,90, 0.12); }
+  html[data-bg="dusk"] { --wash-a: rgba(110,70,220, 0.32); --wash-b: rgba(170,90,200, 0.22); --wash-c: rgba(60,90,220, 0.18); --wash-d: rgba(240,140,170, 0.12); }
+  html[data-bg="ember"] { --wash-a: rgba(230,90,40, 0.32); --wash-b: rgba(230,140,60, 0.22); --wash-c: rgba(200,60,80, 0.18); --wash-d: rgba(240,200,90, 0.12); }
+  html[data-bg="rose"] { --wash-a: rgba(230,80,140, 0.32); --wash-b: rgba(240,130,170, 0.22); --wash-c: rgba(170,80,200, 0.18); --wash-d: rgba(250,190,150, 0.12); }
+  html[data-bg="graphite"] { --wash-a: rgba(90,95,110, 0.32); --wash-b: rgba(130,135,150, 0.22); --wash-c: rgba(70,80,95, 0.18); --wash-d: rgba(160,160,170, 0.12); }
+}
+
+/* Eigenes Bild: statt der Farbflächen; ein heller bzw. dunkler Schleier hält Text und Glasflächen gut lesbar */
+html[data-bg="image"] { --veil: rgba(255, 255, 255, .22); }
+@media (prefers-color-scheme: dark) { html[data-bg="image"] { --veil: rgba(0, 0, 0, .42); } }
+html[data-bg="image"] body::before {
+  background: linear-gradient(var(--veil), var(--veil)), var(--bg-image) center / cover no-repeat;
+}
+
+/* Auswahl in den Einstellungen */
+.bg-picker { padding: 14px 16px; }
+.bg-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 12px 8px; }
+.bg-swatch-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; background: none; border: 0; padding: 0; color: var(--ink); font: inherit; cursor: pointer; }
+.bg-swatch { width: 48px; height: 48px; border-radius: 50%; border: 2px solid var(--line); background-size: cover; background-position: center; }
+.bg-swatch-wrap[aria-pressed="true"] .bg-swatch { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.bg-swatch[data-bg="default"] { background: linear-gradient(135deg, #1e64e6, #3c96c8 55%, #00a096); }
+.bg-swatch[data-bg="forest"] { background: linear-gradient(135deg, #2e9b6e, #9bdcb8); }
+.bg-swatch[data-bg="dusk"] { background: linear-gradient(135deg, #6e46dc, #e58fb0); }
+.bg-swatch[data-bg="ember"] { background: linear-gradient(135deg, #e55a28, #f2c15a); }
+.bg-swatch[data-bg="rose"] { background: linear-gradient(135deg, #e6508c, #f5b9a0); }
+.bg-swatch[data-bg="graphite"] { background: linear-gradient(135deg, #5a5f6e, #a8abb5); }
+.bg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.bg-note { margin-top: 10px; }
+.bg-actions .btn.quiet { background: var(--fill); }

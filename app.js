@@ -1254,7 +1254,7 @@ const beeper = new Beeper();
 /** Einstellungen dieses Geräts (localStorage). Fällt der Speicher aus, gelten sie bis zum Schließen der App. */
 class Settings {
   static KEY = "settings";
-  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90 };
+  static DEFAULTS = { locationOn: true, autoRest: false, restSeconds: 90, background: "default" };
   static _mem = null;
 
   static all() {
@@ -1273,6 +1273,72 @@ class Settings {
     try { localStorage.setItem(Settings.KEY, JSON.stringify(Settings._mem)); } catch { /* ohne Speicher weiter */ }
   }
 }
+
+/** Hintergrund der App: Standard (bisheriger Verlauf), ein Farbschema oder ein eigenes Bild.
+ *  Die Wahl liegt in den Einstellungen (Gerät, nicht in der Sicherung). Farbschemas setzen nur das Attribut
+ *  data-bg am <html>-Element, die Farben stehen in style.css. Ein eigenes Bild wird verkleinert (Speicherplatz)
+ *  als JPEG im Browser-Speicher abgelegt und über die CSS-Variable --bg-image eingeblendet. */
+class Background {
+  static IMAGE_KEY = "backgroundImage";
+  static MAX_SIZE = 1200;                                      // längste Seite des gespeicherten Bildes in Pixeln
+  static THEMES = [
+    { id: "default", name: "Standard" }, { id: "forest", name: "Wald" }, { id: "dusk", name: "Abend" },
+    { id: "ember", name: "Glut" }, { id: "rose", name: "Rosé" }, { id: "graphite", name: "Graphit" },
+  ];
+
+  /** Gespeichertes Bild (Data-URL) oder null. */
+  static image() {
+    try { return localStorage.getItem(Background.IMAGE_KEY); } catch { return null; }
+  }
+
+  /** Aktuelle Wahl auf die Seite anwenden (beim Start und nach jeder Änderung). */
+  static apply() {
+    const mode = Settings.get("background");
+    const image = mode === "image" ? Background.image() : null;
+    const root = document.documentElement;
+    root.dataset.bg = image ? "image" : (Background.THEMES.some((t) => t.id === mode) ? mode : "default");
+    if (image) root.style.setProperty("--bg-image", `url("${image}")`);
+    else root.style.removeProperty("--bg-image");
+  }
+
+  /** Farbschema oder Standard wählen. */
+  static choose(id) {
+    Settings.set("background", id);
+    Background.apply();
+  }
+
+  /** Eigenes Bild übernehmen: verkleinern, als JPEG speichern, einschalten. */
+  static async setImage(file) {
+    if (!file || !file.type.startsWith("image/")) throw new AppError("Bitte ein Bild auswählen.", 422);
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new AppError("Das Bild konnte nicht gelesen werden.", 422));
+        el.src = url;
+      });
+      const scale = Math.min(1, Background.MAX_SIZE / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const data = canvas.toDataURL("image/jpeg", 0.82);
+      try { localStorage.setItem(Background.IMAGE_KEY, data); }
+      catch { throw new AppError("Das Bild ist zu groß zum Speichern.", 507); }
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    Background.choose("image");
+  }
+
+  /** Eigenes Bild löschen und zum Standard zurückkehren. */
+  static removeImage() {
+    try { localStorage.removeItem(Background.IMAGE_KEY); } catch { /* nichts zu löschen */ }
+    Background.choose("default");
+  }
+}
+Background.apply();                                             // gleich beim Start, damit nichts aufblitzt
 
 /** Wählrad wie beim iPhone: nach oben wischen erhöht, nach unten wischen verringert den Wert.
  *  Auch per Antippen von Vorgänger/Nachfolger, Mausrad und Pfeiltasten bedienbar. Keine Tastatur nötig. */
@@ -2860,6 +2926,33 @@ function switchRow(title, hint, checked, onChange) {
 }
 
 /** Lautstärke der Timer-Töne mit Testton. */
+/** Einstellungen: Hintergrund wählen (Farbschemas, eigenes Bild). Nach jeder Wahl wird die Seite neu gezeichnet. */
+function buildBackgroundSection() {
+  const current = Settings.get("background");
+  const image = Background.image();
+  const swatch = (id, name) => h("button", { type: "button", class: "bg-swatch-wrap", "aria-pressed": String(current === id),
+    "aria-label": `Hintergrund ${name}`, onclick: () => { Background.choose(id); route(); } },
+    h("span", { class: "bg-swatch", "data-bg": id }), h("span", { class: "small" }, name));
+
+  const picker = h("input", { type: "file", accept: "image/*", hidden: true,
+    onchange: () => { const file = picker.files[0]; picker.value = ""; if (file) perform(() => Background.setImage(file)); } });
+
+  // Vorschau des eigenen Bildes (nur wenn vorhanden); Hintergrund per CSSOM, da Inline-Styles gesperrt sind
+  const mine = image ? (() => {
+    const wrap = swatch("image", "Mein Bild");
+    wrap.firstChild.style.backgroundImage = `url("${image}")`;
+    return wrap;
+  })() : null;
+
+  return h("div", { class: "sheet bg-picker" },
+    h("div", { class: "bg-swatches" }, Background.THEMES.map((t) => swatch(t.id, t.name)), mine),
+    h("div", { class: "bg-actions" },
+      h("button", { type: "button", class: "btn quiet", onclick: () => picker.click() }, image ? "Anderes Bild wählen" : "Eigenes Bild wählen"),
+      image ? h("button", { type: "button", class: "btn quiet", onclick: () => { Background.removeImage(); route(); } }, "Bild entfernen") : null,
+      picker),
+    h("p", { class: "muted small bg-note" }, "Die Wahl gilt nur auf diesem Gerät und ist nicht Teil der Sicherung."));
+}
+
 function buildSoundRow() {
   const percent = h("span", { class: "muted small sound-value" }, `${Math.round(beeper.volume * 100)} %`);
   const slider = h("input", {
@@ -2929,6 +3022,9 @@ async function renderSettings() {
 
     h("h2", {}, "Lautstärke"),
     buildSoundRow(),
+
+    h("h2", {}, "Hintergrund"),
+    buildBackgroundSection(),
 
     h("h2", {}, "Sicherung"),
     buildDataSection(),
