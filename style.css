@@ -717,18 +717,60 @@ input[type=date]::-webkit-datetime-edit, input[type=time]::-webkit-datetime-edit
 .bar-slot { fill: transparent; }
 .bar-slot.picked { fill: var(--fill); }
 
-/* ----- Hintergrund: Farbschemas und eigenes Bild (Auswahl in den Einstellungen, Attribut data-bg am <html>) ----- */
-html[data-bg="forest"] { --wash-a: rgba(20,150,90, 0.27); --wash-b: rgba(80,170,120, 0.17); --wash-c: rgba(0,140,130, 0.2); --wash-d: rgba(200,200,90, 0.17); }
-html[data-bg="dusk"] { --wash-a: rgba(110,70,220, 0.27); --wash-b: rgba(170,90,200, 0.17); --wash-c: rgba(60,90,220, 0.2); --wash-d: rgba(240,140,170, 0.17); }
-html[data-bg="ember"] { --wash-a: rgba(230,90,40, 0.27); --wash-b: rgba(230,140,60, 0.17); --wash-c: rgba(200,60,80, 0.2); --wash-d: rgba(240,200,90, 0.17); }
-html[data-bg="rose"] { --wash-a: rgba(230,80,140, 0.27); --wash-b: rgba(240,130,170, 0.17); --wash-c: rgba(170,80,200, 0.2); --wash-d: rgba(250,190,150, 0.17); }
-html[data-bg="graphite"] { --wash-a: rgba(90,95,110, 0.27); --wash-b: rgba(130,135,150, 0.17); --wash-c: rgba(70,80,95, 0.2); --wash-d: rgba(160,160,170, 0.17); }
+/* ----- Hintergrund: Farbschemas (Attribut data-bg am <html>; "Standard" und "Bild" siehe unten) -----
+   Jedes Schema färbt die ganze Fläche (--tint-a/-b als durchgehender Verlauf) und legt kräftigere Farbflächen
+   (--wash-*) darüber, durch die das Glas scheint. */
+html[data-bg="forest"] {
+  --wash-a: rgba(20, 150, 90, 0.8); --wash-b: rgba(80, 170, 120, 0.58); --wash-c: rgba(0, 140, 130, 0.65); --wash-d: rgba(200, 200, 90, 0.55);
+  --tint-a: rgba(30, 150, 95, 0.49); --tint-b: rgba(0, 125, 120, 0.38);
+}
+html[data-bg="dusk"] {
+  --wash-a: rgba(110, 70, 220, 0.8); --wash-b: rgba(170, 90, 200, 0.58); --wash-c: rgba(60, 90, 220, 0.65); --wash-d: rgba(240, 140, 170, 0.55);
+  --tint-a: rgba(105, 70, 215, 0.49); --tint-b: rgba(190, 80, 160, 0.38);
+}
+html[data-bg="ember"] {
+  --wash-a: rgba(230, 90, 40, 0.8); --wash-b: rgba(230, 140, 60, 0.58); --wash-c: rgba(200, 60, 80, 0.65); --wash-d: rgba(240, 200, 90, 0.55);
+  --tint-a: rgba(230, 95, 40, 0.49); --tint-b: rgba(215, 60, 75, 0.38);
+}
+html[data-bg="rose"] {
+  --wash-a: rgba(230, 80, 140, 0.8); --wash-b: rgba(240, 130, 170, 0.58); --wash-c: rgba(170, 80, 200, 0.65); --wash-d: rgba(250, 190, 150, 0.55);
+  --tint-a: rgba(230, 80, 140, 0.49); --tint-b: rgba(190, 80, 190, 0.38);
+}
+html[data-bg="graphite"] {
+  --wash-a: rgba(90, 95, 110, 0.8); --wash-b: rgba(130, 135, 150, 0.58); --wash-c: rgba(70, 80, 95, 0.65); --wash-d: rgba(160, 160, 170, 0.55);
+  --tint-a: rgba(85, 90, 105, 0.49); --tint-b: rgba(60, 65, 80, 0.38);
+}
 @media (prefers-color-scheme: dark) {
-  html[data-bg="forest"] { --wash-a: rgba(20,150,90, 0.32); --wash-b: rgba(80,170,120, 0.22); --wash-c: rgba(0,140,130, 0.18); --wash-d: rgba(200,200,90, 0.12); }
-  html[data-bg="dusk"] { --wash-a: rgba(110,70,220, 0.32); --wash-b: rgba(170,90,200, 0.22); --wash-c: rgba(60,90,220, 0.18); --wash-d: rgba(240,140,170, 0.12); }
-  html[data-bg="ember"] { --wash-a: rgba(230,90,40, 0.32); --wash-b: rgba(230,140,60, 0.22); --wash-c: rgba(200,60,80, 0.18); --wash-d: rgba(240,200,90, 0.12); }
-  html[data-bg="rose"] { --wash-a: rgba(230,80,140, 0.32); --wash-b: rgba(240,130,170, 0.22); --wash-c: rgba(170,80,200, 0.18); --wash-d: rgba(250,190,150, 0.12); }
-  html[data-bg="graphite"] { --wash-a: rgba(90,95,110, 0.32); --wash-b: rgba(130,135,150, 0.22); --wash-c: rgba(70,80,95, 0.18); --wash-d: rgba(160,160,170, 0.12); }
+  html[data-bg="forest"] {
+    --wash-a: rgba(20, 150, 90, 0.55); --wash-b: rgba(80, 170, 120, 0.4); --wash-c: rgba(0, 140, 130, 0.35); --wash-d: rgba(200, 200, 90, 0.28);
+    --tint-a: rgba(30, 150, 95, 0.46); --tint-b: rgba(0, 125, 120, 0.34);
+  }
+  html[data-bg="dusk"] {
+    --wash-a: rgba(110, 70, 220, 0.55); --wash-b: rgba(170, 90, 200, 0.4); --wash-c: rgba(60, 90, 220, 0.35); --wash-d: rgba(240, 140, 170, 0.28);
+    --tint-a: rgba(105, 70, 215, 0.46); --tint-b: rgba(190, 80, 160, 0.34);
+  }
+  html[data-bg="ember"] {
+    --wash-a: rgba(230, 90, 40, 0.55); --wash-b: rgba(230, 140, 60, 0.4); --wash-c: rgba(200, 60, 80, 0.35); --wash-d: rgba(240, 200, 90, 0.28);
+    --tint-a: rgba(230, 95, 40, 0.46); --tint-b: rgba(215, 60, 75, 0.34);
+  }
+  html[data-bg="rose"] {
+    --wash-a: rgba(230, 80, 140, 0.55); --wash-b: rgba(240, 130, 170, 0.4); --wash-c: rgba(170, 80, 200, 0.35); --wash-d: rgba(250, 190, 150, 0.28);
+    --tint-a: rgba(230, 80, 140, 0.46); --tint-b: rgba(190, 80, 190, 0.34);
+  }
+  html[data-bg="graphite"] {
+    --wash-a: rgba(90, 95, 110, 0.55); --wash-b: rgba(130, 135, 150, 0.4); --wash-c: rgba(70, 80, 95, 0.35); --wash-d: rgba(160, 160, 170, 0.28);
+    --tint-a: rgba(85, 90, 105, 0.46); --tint-b: rgba(60, 65, 80, 0.34);
+  }
+}
+
+/* Farbschema aktiv: durchgehende Farbe unter den Farbflächen */
+html[data-bg]:not([data-bg="default"]):not([data-bg="image"]) body::before {
+  background:
+    radial-gradient(75% 38% at 5% 6%, var(--wash-a), transparent 72%),
+    radial-gradient(65% 36% at 100% 34%, var(--wash-b), transparent 72%),
+    radial-gradient(75% 38% at 0% 70%, var(--wash-c), transparent 72%),
+    radial-gradient(80% 40% at 100% 96%, var(--wash-d), transparent 72%),
+    linear-gradient(170deg, var(--tint-a), var(--tint-b));
 }
 
 /* Eigenes Bild: statt der Farbflächen; ein heller bzw. dunkler Schleier hält Text und Glasflächen gut lesbar */
