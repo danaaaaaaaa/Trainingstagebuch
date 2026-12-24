@@ -2406,7 +2406,7 @@ async function buildExercisePage(session, exerciseId) {
   const previousTotalReps = previous ? previous.reps + (previous.drops || []).reduce((n, d) => n + d.reps, 0) : 0;
 
   /** Fügt eine Zeile "Weitere Wdh. / Reduziert (kg)" hinzu.
-   *  Vorbelegung: Gewicht des letzten Satzes; Wiederholungen = Gesamt-Wdh. des letzten Satzes
+   *  Vorbelegung: Gewicht des aktuellen Satzes (sonst des letzten Satzes); Wiederholungen = Gesamt-Wdh. des letzten Satzes
    *  minus bereits eingetragene Wdh. dieses Satzes (nur wenn die Differenz positiv ist). */
   function addDrop() {
     const reps = h("input", {
@@ -2417,7 +2417,10 @@ async function buildExercisePage(session, exerciseId) {
       type: "number", inputmode: "decimal", min: 0, max: 1000, step: "any",
       "aria-label": "Gewicht des Teilsatzes in kg", placeholder: "kg",
     });
-    if (previous && !(previous.bodyweight && previous.weight === 0)) weight.value = previous.weight;
+    // Gewicht: das im aktuellen Satz eingetragene, sonst das des letzten Satzes
+    const typedWeight = document.getElementById("field-weight")?.value;
+    if (typedWeight !== undefined && typedWeight !== "") weight.value = typedWeight;
+    else if (previous && !(previous.bodyweight && previous.weight === 0)) weight.value = previous.weight;
     const entered = (Number(document.getElementById("field-reps")?.value) || 0)
       + dropRows.reduce((n, d) => n + (Number(d.reps.value) || 0), 0);
     if (previousTotalReps - entered > 0) reps.value = previousTotalReps - entered;
